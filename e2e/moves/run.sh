@@ -253,7 +253,7 @@ for token in $tokens; do
   grep -q "foreman: enrolled" "$work/install$n.log" || { cat "$work/install$n.log" >&2; fail "box$n didn't enroll"; }
 done
 
-boxes_ready() { [ "$(cp_eval 'E2EMoves.boxes()' | grep -c 'online=true ready=true')" = 2 ]; }
+boxes_ready() { [ "$(cp_eval 'E2EMoves.boxes()' | grep -c 'joined=true ready=true')" = 2 ]; }
 wait_for "both boxes can run VMs" 180 boxes_ready
 cp_eval 'E2EMoves.boxes()' | grep '^BOX'
 cp_eval 'E2EMoves.boxes()' | grep '^BOX box1' | grep -q "move=$prefix.11:7311" || fail "box1 doesn't say where it takes moves"

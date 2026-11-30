@@ -16,7 +16,8 @@ defmodule E2EMoves do
       move = box.move || %{}
 
       IO.puts(
-        "BOX #{box.name} id=#{box.id} online=#{Boxes.online?(box.id)} ready=#{vm["ready"]} " <>
+        # Not Boxes.online?/1: this runs in its own VM, which has no agents.
+        "BOX #{box.name} id=#{box.id} joined=#{not is_nil(box.last_seen_at)} ready=#{vm["ready"]} " <>
           "state=#{box.placement_state} move=#{Boxes.move_address(box)} group=#{Boxes.move_group(box)} " <>
           "pool=#{move["pool"]} reason=#{inspect(vm["reason"])}"
       )
