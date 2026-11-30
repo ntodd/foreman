@@ -159,6 +159,114 @@ defmodule Foreman.PrebuildsTest do
     end
   end
 
+  describe "the repo's secrets" do
+    setup :github_configured
+
+    # One of each kind of secret, with the repo's overriding its owner's.
+    setup ctx do
+      env = environment_fixture(user: ctx.admin, repo: ctx.repo, box: ctx.box)
+      secret_fixture("owner", ctx.repo.owner, "HEX_API_KEY", "owner-hex-key")
+      secret_fixture("owner", ctx.repo.owner, "SHARED", "from-owner")
+      secret_fixture("repo", ctx.repo, "OBAN_LICENSE_KEY", "repo-oban-key")
+      secret_fixture("repo", ctx.repo, "SHARED", "from-repo")
+      secret_fixture("user", ctx.admin, "DEV_USER_EMAIL", "admin@example.com", actor: ctx.admin)
+      secret_fixture("environment", env, "ENV_ONLY", "env-only-value", actor: ctx.admin)
+      stub(ClientMock, :repo_read_token, fn _, _, _ -> {:ok, "ghs_readonly"} end)
+      :ok
+    end
+
+    defp give_secrets(repo, on? \\ true),
+      do: repo |> Ecto.Changeset.change(prebuild_secrets: on?) |> Repo.update!()
+
+    test "are off for a repo until an admin turns them on", ctx do
+      refute ctx.repo.prebuild_secrets
+      online(ctx.box)
+
+      assert {:ok, _} = Prebuilds.build(ctx.scope, ctx.repo, ctx.box)
+      assert_receive {:dispatch, %Command{type: "box.prebuild", payload: p}}
+
+      assert p.files == %{"github-token" => "ghs_readonly"}
+      refute Map.has_key?(p, :compose_env)
+    end
+
+    test "when on, the build gets the owner's and the repo's secrets, never a user's", ctx do
+      repo = give_secrets(ctx.repo)
+      online(ctx.box)
+
+      assert {:ok, _} = Prebuilds.build(ctx.scope, repo, ctx.box)
+      assert_receive {:dispatch, %Command{type: "box.prebuild", payload: p} = cmd}
+
+      assert p.compose_env == %{
+               "HEX_API_KEY" => "owner-hex-key",
+               "OBAN_LICENSE_KEY" => "repo-oban-key",
+               "SHARED" => "from-repo"
+             }
+
+      env_file = p.files["secrets.env"]
+      assert env_file =~ "export HEX_API_KEY='owner-hex-key'"
+      assert env_file =~ "export OBAN_LICENSE_KEY='repo-oban-key'"
+      assert env_file =~ "export SHARED='from-repo'"
+      refute env_file =~ "DEV_USER_EMAIL"
+      refute env_file =~ "ENV_ONLY"
+      assert p.files["github-token"] == "ghs_readonly"
+
+      # Nothing of them is kept with the operation.
+      op = Operations.get(cmd.op_id)
+      refute inspect(op.args) =~ "owner-hex-key"
+    end
+
+    test "a box on an agent before protocol 10 gets them in secrets.env only", ctx do
+      repo = give_secrets(ctx.repo)
+      box = box_fixture(owner_user_id: ctx.admin.id, vm: %{"ready" => true}, protocol_version: 9)
+      online(box)
+
+      assert {:ok, _} = Prebuilds.build(ctx.scope, repo, box)
+      assert_receive {:dispatch, %Command{type: "box.prebuild", payload: p}}
+
+      assert p.files["secrets.env"] =~ "export HEX_API_KEY='owner-hex-key'"
+      refute Map.has_key?(p, :compose_env)
+    end
+
+    test "are hidden in the build's log, also after the control plane restarts", ctx do
+      repo = give_secrets(ctx.repo)
+      online(ctx.box)
+
+      assert {:ok, _} = Prebuilds.build(ctx.scope, repo, ctx.box)
+      assert_receive {:dispatch, %Command{type: "box.prebuild"} = cmd}
+
+      line = "mix deps.get with owner-hex-key and repo-oban-key\n"
+      refute Foreman.Operations.Redactions.redact(cmd.op_id, line) =~ "owner-hex-key"
+
+      # A restart loses what was recorded when the build was sent.
+      Foreman.Operations.Redactions.delete(cmd.op_id)
+      redacted = Foreman.Operations.Redactions.redact(cmd.op_id, line)
+      refute redacted =~ "owner-hex-key"
+      refute redacted =~ "repo-oban-key"
+    end
+  end
+
+  describe "turning the repo's secrets on for prebuilds" do
+    test "is an admin's choice, and is audited", ctx do
+      member = Scope.for_user(user_fixture())
+
+      assert {:error, :unauthorized} =
+               Foreman.Repos.set_prebuild_secrets(member, ctx.repo, true)
+
+      refute Repo.reload!(ctx.repo).prebuild_secrets
+
+      assert {:ok, repo} = Foreman.Repos.set_prebuild_secrets(ctx.scope, ctx.repo, true)
+      assert repo.prebuild_secrets
+
+      assert [event] =
+               Enum.filter(Foreman.Audit.recent(), &(&1.action == "repo.prebuild_secrets"))
+
+      assert event.metadata == %{"enabled" => true}
+
+      assert {:ok, repo} = Foreman.Repos.set_prebuild_secrets(ctx.scope, repo, false)
+      refute repo.prebuild_secrets
+    end
+  end
+
   test "a branch the box would refuse is an error, and leaves nothing behind", ctx do
     online(ctx.box)
     repo = ctx.repo |> Ecto.Changeset.change(default_branch: "not a branch") |> Repo.update!()

@@ -32,6 +32,10 @@ defmodule Foreman.Repos.Repo do
     field :tailscale_tags, {:array, :string}, default: []
     field :cpu_limit, :float
     field :memory_limit_mb, :integer
+    # Whether its prebuilds get its secrets and its owner's
+    # (`Foreman.Prebuilds`). Set with `Foreman.Repos.set_prebuild_secrets/3`.
+    field :prebuild_secrets, :boolean, default: false
+
     timestamps()
   end
 

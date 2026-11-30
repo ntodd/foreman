@@ -7,16 +7,18 @@ defmodule Foreman.Prebuilds do
   once it's ready.
 
   A prebuild belongs to no one: it clones with an installation token that
-  reads the repo and nothing else, and has no one's secrets. So an
-  environment starts from one only once its user's own token has shown it
-  reads the repo (`Foreman.Environments.Commands`).
+  reads the repo and nothing else, and has no user's secrets. A repo can
+  turn on giving it the repo's and its owner's secrets
+  (`Foreman.Repos.set_prebuild_secrets/3`), which its environments get
+  anyway. So an environment starts from one only once its user's own
+  token has shown it reads the repo (`Foreman.Environments.Commands`).
   """
   import Ecto.Query
 
-  alias Foreman.{Agents, Boxes, GitHub, Operations, Repo, Repos, Scope, Tailscale}
+  alias Foreman.{Agents, Boxes, GitHub, Operations, Repo, Repos, Scope, Secrets, Tailscale}
   alias Foreman.Operations.{Operation, Redactions}
   alias Foreman.Prebuilds.Prebuild
-  alias ForemanProtocol.Command
+  alias ForemanProtocol.{Command, Redaction}
 
   require Logger
 
@@ -137,7 +139,7 @@ defmodule Foreman.Prebuilds do
     # leaves a prebuild building with nothing to finish it (which would
     # block every build after it).
     with :ok <- check_build(scope, repo, box),
-         {:ok, cmd, redact} <- build_command(repo, prebuild),
+         {:ok, cmd, redact} <- build_command(repo, box, prebuild),
          {:ok, {prebuild, op}} <- reserve_build(scope, repo, box, prebuild, cmd) do
       Redactions.put_values(op.id, redact)
       send_build(box, prebuild, op, cmd)
@@ -187,8 +189,9 @@ defmodule Foreman.Prebuilds do
   end
 
   # The command, and the values to redact from what the build logs.
-  defp build_command(repo, prebuild) do
+  defp build_command(repo, box, prebuild) do
     token = token(repo)
+    secrets = if repo.prebuild_secrets, do: Secrets.for_prebuild(repo), else: %{}
 
     payload =
       %{
@@ -197,7 +200,7 @@ defmodule Foreman.Prebuilds do
         clone_url: "#{Foreman.Config.git_base_url()}/#{repo.full_name}.git",
         branch: prebuild.branch,
         config_path: prebuild.config_path,
-        files: if(token, do: %{"github-token" => token}, else: %{}),
+        files: files(token, secrets),
         # What the repo's environments get, less the key: the Foreman
         # feature's layer then matches theirs.
         tailscale: %{enabled: Tailscale.configured?()},
@@ -205,10 +208,12 @@ defmodule Foreman.Prebuilds do
         limits: limits(repo)
       }
       |> put_registry_auth(repo.owner)
+      |> put_compose_env(box, secrets)
 
     case Command.new("box.prebuild", payload) do
       {:ok, cmd} ->
-        {:ok, cmd, Enum.reject([token | registry_tokens(payload)], &is_nil/1)}
+        redact = [token | registry_tokens(payload)] ++ Redaction.env_values(secrets)
+        {:ok, cmd, Enum.reject(redact, &is_nil/1)}
 
       {:error, errors} ->
         {:error, "Couldn't make the build's command: #{inspect(errors)}"}
@@ -229,6 +234,28 @@ defmodule Foreman.Prebuilds do
         {:error, "The box is offline."}
     end
   end
+
+  # The clone token and, when the repo gives its prebuilds its secrets,
+  # secrets.env: hooks read it through the login shell, as they do in an
+  # environment.
+  defp files(token, secrets) do
+    files = if token, do: %{"github-token" => token}, else: %{}
+
+    if secrets == %{},
+      do: files,
+      else: Map.put(files, "secrets.env", Secrets.render_env_file(secrets))
+  end
+
+  # Compose interpolates with these, as it does for an environment. Agents
+  # before protocol 10 don't know the field, so they get secrets.env alone.
+  defp put_compose_env(payload, _box, secrets) when secrets == %{}, do: payload
+
+  defp put_compose_env(payload, %{protocol_version: v}, secrets) when is_integer(v) and v >= 10 do
+    env = Map.reject(secrets, fn {name, _} -> ForemanProtocol.Schema.reserved_env?(name) end)
+    Map.put(payload, :compose_env, env)
+  end
+
+  defp put_compose_env(payload, _box, _secrets), do: payload
 
   defp token(repo) do
     case GitHub.prebuild_token(repo) do

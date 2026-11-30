@@ -397,6 +397,20 @@ defmodule Foreman.Secrets do
     |> Enum.reduce(%{}, fn s, acc -> Map.put(acc, s.name, s.value) end)
   end
 
+  @doc """
+  The secrets a repo's prebuilds get when the repo allows it: its owner's
+  and its own, name => value, with the repo's winning. Never a user's or
+  an environment's.
+  """
+  def for_prebuild(%Repo{} = repo) do
+    keys = ["owner:" <> repo.owner_id, "repo:" <> repo.id]
+
+    from(s in Secret, where: s.scope_key in ^keys)
+    |> Foreman.Repo.all()
+    |> Enum.sort_by(&if(&1.scope == "repo", do: 1, else: 0))
+    |> Map.new(&{&1.name, &1.value})
+  end
+
   defp service_secret_ids(env) do
     case Foreman.Repo.preload(env, :user).user do
       %{service_account: true} ->

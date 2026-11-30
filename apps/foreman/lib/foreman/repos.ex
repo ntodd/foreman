@@ -278,6 +278,19 @@ defmodule Foreman.Repos do
     end
   end
 
+  @doc """
+  Turns on or off giving the repo's prebuilds its secrets and its owner's.
+  Takes effect on the next build.
+  """
+  def set_prebuild_secrets(%Scope{} = scope, %GitRepo{} = repo, enabled?)
+      when is_boolean(enabled?) do
+    with :ok <- authorize_admin(scope),
+         {:ok, repo} <- repo |> Ecto.Changeset.change(prebuild_secrets: enabled?) |> Repo.update() do
+      Audit.log(scope, "repo.prebuild_secrets", repo, %{"enabled" => enabled?})
+      {:ok, repo}
+    end
+  end
+
   def change_repo_settings(%GitRepo{} = repo, attrs \\ %{}),
     do: GitRepo.settings_changeset(repo, normalize_settings(attrs))
 

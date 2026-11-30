@@ -49,7 +49,10 @@ defmodule ForemanProtocol.Command do
 
   # What a prebuild is made from: the repo at a branch, with the Foreman
   # feature (and Tailscale, which joins nothing without a key), and a
-  # GitHub token to clone with in `files`. No secrets of anyone's.
+  # GitHub token to clone with in `files`. No user's secrets. A repo that
+  # gives its prebuilds its secrets (its own and its owner's) sends them
+  # as secrets.env in `files` and, from protocol 10, as `compose_env`,
+  # which is absent unless set.
   @prebuild_spec [
     prebuild_id: {:uuid, required: true},
     repo: {:repo, required: true},
@@ -57,6 +60,7 @@ defmodule ForemanProtocol.Command do
     branch: {:git_ref, required: true},
     config_path: {:relative_path, default: ".devcontainer/devcontainer.json"},
     files: {:files, default: %{}},
+    compose_env: {:env_map, []},
     tailscale:
       {{:object, enabled: {:boolean, default: false}, tags: {{:list, :ts_tag}, default: []}},
        default: %{}},

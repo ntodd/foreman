@@ -15,15 +15,16 @@ defmodule ForemanProtocol.ProtocolV6Test do
     "arch" => "linux-amd64"
   }
 
-  test "this build speaks protocol 9 and accepts VM agents back to 6" do
-    assert ForemanProtocol.version() == 9
+  test "this build speaks protocol 10 and accepts VM agents back to 6" do
+    assert ForemanProtocol.version() == 10
     assert ForemanProtocol.oldest() == 6
     assert ForemanProtocol.compatible?(6)
     refute ForemanProtocol.compatible?(5)
     assert ForemanProtocol.compatible?(7)
     assert ForemanProtocol.compatible?(8)
     assert ForemanProtocol.compatible?(9)
-    refute ForemanProtocol.compatible?(10)
+    assert ForemanProtocol.compatible?(10)
+    refute ForemanProtocol.compatible?(11)
     refute ForemanProtocol.compatible?("6")
   end
 
@@ -103,6 +104,40 @@ defmodule ForemanProtocol.ProtocolV6Test do
              })
 
     assert cmd.payload.limits == %{cpus: 2, memory_mb: 16_384}
+  end
+
+  # Protocol 10: a repo can give its prebuilds its own and its owner's
+  # secrets. They arrive as secrets.env in `files`, which every protocol 6
+  # agent takes, and for compose as `compose_env`, which is absent unless
+  # set so an older agent isn't sent a field it would refuse.
+  test "box.prebuild can carry compose_env, and leaves it out unless set" do
+    base = %{
+      prebuild_id: ForemanProtocol.uuid(),
+      repo: "acme/hello",
+      clone_url: "https://github.com/acme/hello.git",
+      branch: "main"
+    }
+
+    assert {:ok, plain} = ForemanProtocol.Command.new("box.prebuild", base)
+    refute Map.has_key?(plain.payload, :compose_env)
+
+    assert {:ok, cmd} =
+             ForemanProtocol.Command.new(
+               "box.prebuild",
+               Map.merge(base, %{
+                 files: %{"secrets.env" => "export HEX_API_KEY='k'\n"},
+                 compose_env: %{"HEX_API_KEY" => "k"}
+               })
+             )
+
+    assert cmd.payload.compose_env == %{"HEX_API_KEY" => "k"}
+    assert cmd.payload.files["secrets.env"] == "export HEX_API_KEY='k'\n"
+
+    assert {:error, _} =
+             ForemanProtocol.Command.new(
+               "box.prebuild",
+               Map.put(base, :compose_env, %{"PATH" => "/x"})
+             )
   end
 
   test "a join without it is still valid" do
