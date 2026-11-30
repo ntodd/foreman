@@ -1,6 +1,6 @@
 # Moving environments between boxes
 
-Status: research and proposal, 2026-11-30, with the first decisions recorded in [Decisions](#decisions). Nothing is built. It answers two questions: can Foreman live-migrate an environment's VM from one box to another, and if not fully, how short can the interruption get? It also proposes the placement model that moves need: a box preference with an Auto option, draining a box, and moving environments back afterwards.
+Status: built, 2026-11-30, in the order in [Decisions](#decisions): suspend-for-reboot, box preference with Auto, cordon and drain, move groups and address slots, cold and suspended moves, then live moves. [architecture.md](../architecture.md#moving-between-boxes) describes what was built; this document keeps the research and the reasoning. Disk change tracking isn't built: the pause at a live move's switch is the re-read and hash described under [Disks](#disks), measured by the two-box test (`e2e/moves/run.sh`). It answers two questions: can Foreman live-migrate an environment's VM from one box to another, and if not fully, how short can the interruption get? It also proposes the placement model that moves need: a box preference with an Auto option, draining a box, and moving environments back afterwards.
 
 The facts about Cloud Hypervisor (CH) come from its docs, release notes and the v54.1 source. Links are under [Sources](#sources). Anything marked *estimate* or *untested* still needs the hands-on run in [Spike plan](#spike-plan).
 
