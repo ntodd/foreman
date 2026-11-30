@@ -242,7 +242,8 @@ for token in $tokens; do
     mkdir -p /etc/systemd/system/foreman-agent.service.d'
   printf '[Service]\nEnvironment=FOREMAN_ALLOWED_GIT_HOSTS=%s FOREMAN_INSECURE_GIT_HOSTS=%s FOREMAN_GUEST_URL=file:///var/lib/foreman-e2e/guest.tar FOREMAN_GUEST_SHA256=%s FOREMAN_VM_CPUS=2 FOREMAN_VM_MEMORY_MB=2048 FOREMAN_VM_DISK_GB=10 FOREMAN_MOVE_ADDRESS=%s\n' \
     "$git_ip" "$git_ip" "$guest_sha" "$ip" | docker exec -i "$name" tee /etc/systemd/system/foreman-agent.service.d/e2e.conf >/dev/null
-  docker exec "$name" sh -c "curl -fsSL http://$cp_ip:4000/agent/install.sh | sh -s -- --token $token" > "$work/install$n.log" 2>&1 ||
+  # Its Docker is off, so it has no default bridge to keep off the tailnet.
+  docker exec "$name" sh -c "curl -fsSL http://$cp_ip:4000/agent/install.sh | sh -s -- --token $token --default-bridge-reaches-tailnet" > "$work/install$n.log" 2>&1 ||
     { cat "$work/install$n.log" >&2; fail "install.sh failed on box$n"; }
   grep -q "foreman: enrolled" "$work/install$n.log" || { cat "$work/install$n.log" >&2; fail "box$n didn't enroll"; }
 done
