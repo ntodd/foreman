@@ -62,7 +62,12 @@ logs() {
     docker exec "$project-box$n" sh -c 'ls -l /dev/kvm /dev/net/tun /dev/vhost-net; cat /sys/kernel/security/lsm; echo
       for verb in version landlock; do echo "vmctl $verb: $(/etc/foreman-agent/vmctl $verb 2>&1)"; done' >&2 2>&1 || true
     echo "== box$n agent" >&2
-    docker exec "$project-box$n" journalctl --no-pager -n 120 -u foreman-agent >&2 2>&1 || true
+    # Without the stack traces, which fill it.
+    docker exec "$project-box$n" journalctl --no-pager -n 1500 -u foreman-agent 2>&1 |
+      grep -Ev ' {4}\(|Got value:|^.{0,60}: {4}#Function|Last message:|State: %' | tail -n 150 >&2 || true
+    echo "== box$n VM units" >&2
+    docker exec "$project-box$n" sh -c 'ls -la /srv/foreman/vms/ 2>&1
+      journalctl --no-pager -n 80 -u "foreman-vm-*"' >&2 2>&1 || true
     docker exec "$project-box$n" sh -c 'for log in /srv/foreman/vms/*/serial.log /srv/foreman/vms/*/ch.log; do
       [ -e "$log" ] || continue; echo "== $log"; tail -n 40 "$log"; done' >&2 2>&1 || true
   done
