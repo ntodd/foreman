@@ -84,6 +84,12 @@ defmodule ForemanAgent.Config do
             move_interface: "tailscale0",
             move_address: nil,
             move_port: 7311,
+            # What carries a moving VM between boxes (ForemanAgent.VM.Move.Transfer),
+            # and how long a box waits for one to arrive.
+            move_transfer: ForemanAgent.VM.Move.Plane,
+            # The foreman-move program, when it isn't the release's.
+            move_binary: nil,
+            move_timeout: :timer.hours(6),
             tailscale_join_wait: :timer.seconds(30)
 
   @type t :: %__MODULE__{}

@@ -229,6 +229,14 @@ defmodule ForemanAgent.VM.Machine.Cloud do
   end
 
   @impl true
+  def reserve(env_id, slot, config) do
+    case Helper.reserve(config, env_id, slot) do
+      {:ok, _} -> :ok
+      {:error, message} -> {:error, "couldn't hold the environment's address: #{message}"}
+    end
+  end
+
+  @impl true
   def release(env_id, config) do
     case Helper.release(config, env_id) do
       {:ok, _} ->

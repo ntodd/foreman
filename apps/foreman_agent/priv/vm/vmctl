@@ -17,6 +17,7 @@
 #   adopt ENV_ID STAGE_NONCE GUEST_SHA256
 #   start ENV_ID CPUS MEMORY_MB GUEST_SHA256 AGENT_VERSION [SLOT]
 #   restore ENV_ID CPUS MEMORY_MB
+#   reserve ENV_ID SLOT        (holds a slot for a VM that arrived from another box)
 #   stop ENV_ID
 #   release ENV_ID
 #
@@ -439,6 +440,18 @@ cmd_restore() { # env_id cpus memory_mb
   answer "ok restored $tap $guest_ip"
 }
 
+# A VM that arrived from another box, suspended, restores on the tap and
+# address it had there: its slot is held for it until it's released.
+cmd_reserve() {
+  if [ "$#" -ne 2 ] || ! uuid_ok "$1"; then answer "error reserve takes ENV_ID SLOT"; fi
+  int_between "$2" 0 16383 || answer "error bad address slot"
+  systemctl is-active --quiet "foreman-vm-$1.service" && answer "error the environment's VM is running"
+  prepare_pool
+  mkdir -p "$STATE/nets" || answer "error cannot record addresses"
+  claim_index "$1" "$2"
+  answer "ok reserved fm-vm$2"
+}
+
 cmd_tap() {
   if [ "$#" -ne 1 ] || ! uuid_ok "$1"; then answer "error tap takes ENV_ID"; fi
   n=$(existing_index "$1") || answer "error the environment has no address"
@@ -507,6 +520,7 @@ dispatch() {
     pool) answer "ok $POOL" ;;
     landlock) need_landlock && answer "ok" ;;
     tap) cmd_tap "$@" ;;
+    reserve) cmd_reserve "$@" ;;
     start) cmd_start "$@" ;;
     restore) cmd_restore "$@" ;;
     stop-adopt)
