@@ -112,7 +112,8 @@ defmodule ForemanAgent.EnvTest do
       Keyword.get(opts, :before_up, fn _ -> :ok end).(up_opts)
       container = fake_up(containers, params)
       ctx.log.("info", "Building image\n")
-      up_result(outcome, container)
+      # :outcome can depend on what the up was asked to do.
+      up_result(if(is_function(outcome, 1), do: outcome.(params), else: outcome), container)
     end)
 
     stub(RunnerMock, :run, fn command, args, run_opts ->
@@ -1042,6 +1043,30 @@ defmodule ForemanAgent.EnvTest do
 
     defp up_runs(runs), do: for({"devcontainer", params, _} <- runs, do: params)
 
+    defp connect_listing?({"docker", ["exec", "-u", _, "-w", _, _, "sh", "-c", script], _}),
+      do: String.contains?(script, @hook_dir)
+
+    defp connect_listing?(_run), do: false
+
+    # The devcontainer isn't running until something brings it up.
+    defp stub_stopped_devcontainer do
+      counter = :counters.new(1, [])
+
+      stub(DockerMock, :list_containers, fn _ ->
+        :counters.add(counter, 1, 1)
+        state = if :counters.get(counter, 1) == 1, do: "exited", else: "running"
+
+        {:ok,
+         [
+           %{
+             "Id" => "abc123",
+             "State" => state,
+             "Labels" => %{"com.docker.compose.service" => "app"}
+           }
+         ]}
+      end)
+    end
+
     test "fast-forwards the clone inside the container, then rebuilds", %{ctx: ctx} do
       stub_tools(git: git())
 
@@ -1168,9 +1193,66 @@ defmodule ForemanAgent.EnvTest do
       refute start.remove_existing
       assert rebuild.remove_existing
 
+      # git only needs the container running. A lifecycle command left
+      # broken by a VM that died part way through one would otherwise fail
+      # the operation before the rebuild that sets a new container up.
+      assert start.skip_post_create
+      refute rebuild.skip_post_create
+
+      # Nor does anything look for connect hooks in the container it
+      # starts only to pull; the rebuild's does.
+      assert Enum.count(runs, &connect_listing?/1) == 1
+
       started = Enum.find_index(runs, &match?({"devcontainer", _, _}, &1))
       fetched = Enum.find_index(runs, fn {_, args, _} -> "fetch" in args end)
       assert started < fetched
+    end
+
+    test "a refused pull finishes setting up the environment it started", %{ctx: ctx} do
+      stub_tools(git: git(%{"status" => {0, " M a\n"}}))
+      stub_stopped_devcontainer()
+
+      assert {:error, "1 changed file in the workspace; commit or stash it first",
+              %{"pull_failed" => true}} = Env.run("env.rebuild", pull_payload(), ctx)
+
+      # The same container, its lifecycle commands run this time: a refusal
+      # reports the environment running, so it has to be set up.
+      assert [start, finish] = up_runs(runs())
+      assert start.skip_post_create
+      refute finish.skip_post_create
+      refute finish.remove_existing
+    end
+
+    test "a refused pull whose setup then fails is an error, not a running environment", %{
+      ctx: ctx
+    } do
+      stub_tools(
+        git: git(%{"status" => {0, " M a\n"}}),
+        outcome: fn params ->
+          if params.skip_post_create,
+            do: :success,
+            else:
+              {:error, "setup of postStartCommand from devcontainer.json failed with exit code 1"}
+        end
+      )
+
+      stub_stopped_devcontainer()
+
+      assert {:error, message} = Env.run("env.rebuild", pull_payload(), ctx)
+      assert message =~ "1 changed file in the workspace; commit or stash it first"
+      assert message =~ "postStartCommand from devcontainer.json failed"
+    end
+
+    test "fails, rather than starting the environment, when it can't tell whether it runs", %{
+      ctx: ctx
+    } do
+      stub_tools(git: git())
+      stub(DockerMock, :list_containers, fn _ -> {:error, :econnrefused} end)
+
+      assert {:error, "couldn't list containers: :econnrefused"} =
+               Env.run("env.rebuild", pull_payload(), ctx)
+
+      assert up_runs(runs()) == []
     end
 
     test "a clone made by this rebuild has nothing to pull", %{ctx: ctx, config: config} do

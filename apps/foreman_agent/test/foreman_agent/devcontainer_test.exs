@@ -315,6 +315,19 @@ defmodule ForemanAgent.DevcontainerTest do
              end)
     end
 
+    test "brings the container up without its lifecycle commands when told to skip them", %{
+      params: params,
+      ctx: ctx
+    } do
+      assert {:ok, %{remote_user: "dev"}} =
+               Devcontainer.up(Map.put(params, :skip_post_create, true), ctx)
+
+      refute Enum.any?(runs(), fn {_, args, _} ->
+               List.starts_with?(args, ["exec", "-i", "-u", "dev"]) and
+                 Enum.take(args, -2) == ["echo", "second-on-create"]
+             end)
+    end
+
     test "gives the remote user the uid the agent runs as", %{params: params, ctx: ctx} do
       assert {:ok, _} = Devcontainer.up(params, ctx)
 

@@ -34,6 +34,9 @@ defmodule ForemanAgent.Devcontainer.Lifecycle do
     * `:remote_workspace_folder` - where commands run
     * `:dotfiles` - `%{repository:, install_command:, target_path:}` or nil
     * `:skip_post_attach` - true unless given
+    * `:skip_post_create` - run none of the lifecycle commands and no
+      dotfiles, and leave their markers untouched, like the devcontainer
+      CLI's `--skip-post-create`; false unless given
     * `:env` - the environment `docker` runs with
     * `:deadline` - when to give up, in monotonic milliseconds
     * `:timed_out` - what to say then
@@ -66,7 +69,11 @@ defmodule ForemanAgent.Devcontainer.Lifecycle do
          :ok <- patch_etc(state),
          {:ok, remote_env} <- remote_env(state, params.merged),
          state = Map.put(state, :remote_env, remote_env),
-         :ok <- hooks(state, params, container) do
+         :ok <-
+           if(params[:skip_post_create] == true,
+             do: :ok,
+             else: hooks(state, params, container)
+           ) do
       {:ok, %{remote_user: state.user, remote_env: remote_env}}
     end
   end

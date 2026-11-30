@@ -297,6 +297,44 @@ defmodule ForemanAgent.Devcontainer.LifecycleTest do
     end
   end
 
+  describe "run/2 with skip_post_create" do
+    test "runs no lifecycle commands or dotfiles and leaves their markers alone", %{ctx: ctx} do
+      container()
+      dotfiles = %{repository: "nate/dotfiles", install_command: nil, target_path: nil}
+      update = [{"devcontainer.json", "echo update-content"}]
+      origins = Map.put(params().origins, "updateContentCommand", update)
+      skipped = params(%{origins: origins, dotfiles: dotfiles, skip_post_create: true})
+
+      assert {:ok, result} = Lifecycle.run(skipped, ctx)
+      assert result.remote_user == "dev"
+
+      # Every exec, not just the ones in the workspace: the dotfiles
+      # installer runs elsewhere, and so do the marker writes.
+      first = execs()
+      refute Enum.any?(first, &(&1.command in hook_commands()))
+      refute Enum.any?(first, &(&1.command |> List.last() |> String.contains?(".devcontainer/.")))
+
+      assert {:ok, _} = Lifecycle.run(%{skipped | skip_post_create: false}, ctx)
+      commands = Enum.map(execs(), & &1.command)
+      assert Enum.all?(hook_commands(), &(&1 in commands))
+
+      assert Enum.any?(
+               commands,
+               &match?(["/bin/sh", "-c", "# Clone & install dotfiles" <> _], &1)
+             )
+    end
+  end
+
+  defp hook_commands do
+    [
+      ["echo", "second-on-create"],
+      ["/bin/sh", "-c", "echo update-content"],
+      ["/bin/sh", "-c", "echo feature-post-create"],
+      ["/bin/sh", "-c", "echo post-create"],
+      ["/bin/sh", "-c", "echo started"]
+    ]
+  end
+
   describe "run/2 in a container that's been set up" do
     test "runs only the start hook when the container starts again", %{ctx: ctx} do
       container()
