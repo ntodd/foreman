@@ -18,7 +18,7 @@ runs:
       env:
         POSTGRES_DB: ${{ inputs.postgres }}
       run: |
-        id=$(docker run -d -e POSTGRES_DB -e POSTGRES_PASSWORD=postgres public.ecr.aws/docker/library/postgres:18)
+        id=$(docker run -d -e POSTGRES_DB -e POSTGRES_PASSWORD=postgres mirror.gcr.io/library/postgres:18)
         echo "POSTGRES=$id" >> "$GITHUB_ENV"
         for _ in {1..60}; do
           docker exec "$id" pg_isready -h 127.0.0.1 -U postgres && exit 0
