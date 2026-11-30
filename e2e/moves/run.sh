@@ -55,7 +55,12 @@ fail() {
 logs() {
   echo "== control plane" >&2
   docker logs --tail 80 "$cp_name" >&2 2>&1 || true
+  echo "== boxes" >&2
+  cp_eval 'E2EMoves.boxes()' | grep '^BOX' >&2 || true
   for n in 1 2; do
+    echo "== box$n's KVM and VM helper" >&2
+    docker exec "$project-box$n" sh -c 'ls -l /dev/kvm /dev/net/tun /dev/vhost-net; cat /sys/kernel/security/lsm; echo
+      for verb in version landlock; do echo "vmctl $verb: $(/etc/foreman-agent/vmctl $verb 2>&1)"; done' >&2 2>&1 || true
     echo "== box$n agent" >&2
     docker exec "$project-box$n" journalctl --no-pager -n 120 -u foreman-agent >&2 2>&1 || true
     docker exec "$project-box$n" sh -c 'for log in /srv/foreman/vms/*/serial.log /srv/foreman/vms/*/ch.log; do
