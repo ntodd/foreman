@@ -773,6 +773,41 @@ defmodule Foreman.EnvironmentsTest do
       assert env.last_guest_oom_processes == []
     end
 
+    # The box reports the kill on its own too, but a scan that restarts
+    # the VM first resets what the box knows of it.
+    test "a scan that finds a VM killed for memory records it before restarting it", %{
+      env: env,
+      box: box
+    } do
+      Registry.unregister(Foreman.Registry, {:agent, box.id})
+      :ok = Agents.register(box.id)
+      at = System.os_time(:second) - 5
+      entry = %{env_id: env.id, slug: env.slug, state: "running", containers: []}
+      :ok = Agents.handle_event(box.id, event!("box.inventory", %{environments: [entry]}))
+      assert_receive {:dispatch, %Command{type: "box.inventory", op_id: probe}}
+
+      result = %{
+        "environments" => [
+          %{
+            "env_id" => env.id,
+            "slug" => env.slug,
+            "state" => "stopped",
+            "containers" => [],
+            "oom_killed_at" => at
+          }
+        ]
+      }
+
+      :ok =
+        Agents.handle_event(
+          box.id,
+          event!("op.result", %{op_id: probe, status: "ok", result: result})
+        )
+
+      assert Repo.reload!(env).last_vm_oom_at == DateTime.from_unix!(at)
+      assert_receive {:dispatch, %Command{type: "env.secrets.write"}}
+    end
+
     test "starts a stopped environment that should be running (after a reboot)", %{
       env: env,
       box: box
