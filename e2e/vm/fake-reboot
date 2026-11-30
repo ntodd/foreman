@@ -1,0 +1,21 @@
+#!/bin/sh
+# Stands in for a reboot of the box in e2e/vm/run.sh: foreman-restart.service
+# runs this instead of `systemctl reboot`. What a reboot clears goes (the
+# VMs, their taps, the agent's runtime files and the secrets tmpfs), the
+# boot id the agent reads changes (FOREMAN_BOOT_ID_FILE), and the agent
+# starts again, as it would on the next boot. What's on disk stays: the
+# environments' disks and any snapshots.
+set -eu
+rm -f /run/foreman/restart
+# Time for the agent to answer, as the real unit gives it.
+sleep 3
+systemctl stop foreman-agent
+for unit in $(systemctl list-units --plain --no-legend 'foreman-vm-*' | awk '{ print $1 }'); do
+  systemctl stop "$unit"
+done
+for tap in $(ip -br link | awk '/^fm-vm/ { print $1 }'); do ip link del "$tap"; done
+find /run/foreman/envs -mindepth 1 -delete
+rm -rf /run/foreman-vmctl-retired
+cat /proc/sys/kernel/random/uuid > /var/lib/foreman-e2e/boot_id
+date +%s > /var/lib/foreman-e2e/rebooted
+systemctl start foreman-agent

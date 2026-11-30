@@ -90,6 +90,21 @@ defmodule Foreman.Agents do
       else: {:error, :unauthorized}
   end
 
+  @doc """
+  Sends `box.restart` for a reboot Foreman decided on itself
+  (`Foreman.Boxes.Reboots`), on behalf of the admin who asked for it.
+  `{:error, :offline}`, with nothing recorded, when the box isn't
+  connected.
+  """
+  def restart_box(box, user) do
+    if Boxes.online?(box.id) do
+      scope = if user, do: Scope.for_user(user), else: %Scope{}
+      send_box_command(scope, box, "box.restart", %{boot_id: box.boot_id})
+    else
+      {:error, :offline}
+    end
+  end
+
   defp send_box_command(scope, box, type, payload) do
     {:ok, cmd} = Command.new(type, payload)
 
@@ -203,6 +218,7 @@ defmodule Foreman.Agents do
 
             LifecycleState.result(box_id, op, env)
             Environments.after_result(op, env)
+            Boxes.Reboots.restart_failed(op)
 
           :already ->
             :ok
@@ -348,6 +364,7 @@ defmodule Foreman.Agents do
     for env_id <- Operations.environments_with_queued(box.id),
         do: Environments.Server.kick(env_id)
 
+    Boxes.Reboots.step(box.id)
     Foreman.Agents.Releases.maybe_update(box)
     :ok
   end

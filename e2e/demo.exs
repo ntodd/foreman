@@ -127,6 +127,8 @@ box = fn name, owner_user, hostname, arch, cpus, memory_gb, disk_gb, free_gb ->
       "disk_mb" => disk_gb * 1024,
       "disk_free_mb" => free_gb * 1024
     },
+    can_restart: true,
+    boot_id: Ecto.UUID.generate(),
     last_seen_at: now
   })
 end
@@ -293,12 +295,90 @@ if not personal do
 end
 
 # Stand-in agents: registered like a connected agent's channel process, so
-# the boxes show as online. They drop whatever is sent to them.
+# the boxes show as online. They drop whatever is sent to them, unless
+# DEMO_AGENTS=answer: then they answer the lifecycle commands the way a
+# box would, after DEMO_AGENT_DELAY_MS (default 800), for the browser
+# checks that follow a flow through (e2e/maintenance.mjs).
+defmodule Demo.Agent do
+  alias ForemanProtocol.Event
+
+  def run(box, answer?) do
+    Foreman.Agents.register(box.id)
+    loop(box.id, box.boot_id, answer?)
+  end
+
+  defp loop(box_id, boot, answer?) do
+    receive do
+      {:dispatch, cmd} when answer? -> loop(box_id, answer(box_id, cmd, boot), answer?)
+      _ -> loop(box_id, boot, answer?)
+    end
+  end
+
+  defp delay, do: String.to_integer(System.get_env("DEMO_AGENT_DELAY_MS", "800"))
+
+  defp answer(box_id, %{type: "box.restart"} = cmd, _boot) do
+    # Answers, then comes back on another boot: what a reboot looks like
+    # to the control plane.
+    next = Ecto.UUID.generate()
+
+    later(fn ->
+      result(box_id, cmd, %{"requested" => true})
+      Process.sleep(2 * delay())
+
+      event(box_id, "box.reboot", %{
+        required: false,
+        packages: [],
+        can_restart: true,
+        boot_id: next
+      })
+    end)
+
+    next
+  end
+
+  defp answer(box_id, %{type: type} = cmd, boot) do
+    case type do
+      "env.suspend" ->
+        later(fn ->
+          result(box_id, cmd, %{
+            "suspended" => true,
+            "vm_size" => %{"cpus" => 4, "memory_mb" => 8192}
+          })
+        end)
+
+      "env.start" ->
+        later(fn -> result(box_id, cmd, %{"resumed" => true}) end)
+
+      type when type in ["env.stop", "env.secrets.write"] ->
+        later(fn -> result(box_id, cmd, %{}) end)
+
+      _ ->
+        :ok
+    end
+
+    boot
+  end
+
+  defp later(fun) do
+    spawn(fn ->
+      Process.sleep(delay())
+      fun.()
+    end)
+  end
+
+  defp result(box_id, cmd, result),
+    do: event(box_id, "op.result", %{op_id: cmd.op_id, status: "ok", result: result})
+
+  defp event(box_id, type, payload) do
+    {:ok, event} = Event.new(type, payload)
+    Foreman.Agents.handle_event(box_id, event)
+  end
+end
+
+answer? = System.get_env("DEMO_AGENTS") == "answer"
+
 for b <- if(personal, do: [desktop], else: [desktop, box_a, box_b]) do
-  spawn(fn ->
-    Foreman.Agents.register(b.id)
-    Stream.repeatedly(fn -> receive do: (_ -> :ok) end) |> Stream.run()
-  end)
+  spawn(fn -> Demo.Agent.run(b, answer?) end)
 end
 
 usage = %{

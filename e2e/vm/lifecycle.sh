@@ -162,6 +162,30 @@ sleep 20
 [ "$(env_observed hello-1)" = running ] || fail "hello-1 isn't running after the agent restart"
 echo "ok: same VM process, environment still running"
 
+say "a reboot with the environments suspended first"
+# The box page's Reboot, with "Suspend them, then reboot". A reboot here
+# is e2e/vm/fake-reboot: VMs, taps and the secrets tmpfs gone, a new boot
+# id, the agent started again.
+read -r boot_before _ <<EOF
+$(beat)
+EOF
+[ -n "$boot_before" ] || fail "no heartbeat before the reboot"
+lv_click "/boxes/$box_id" reboot '{"mode":"suspend"}' >/dev/null || fail "couldn't ask for the reboot"
+wait_for "the box rebooted once its environments were suspended" 300 sudo test -s /var/lib/foreman-e2e/rebooted
+wait_for_env hello-1 running 300
+cp_eval 'E2E.log("hello-1", "start")' > "$work/reboot-resume.log"
+if grep -q "Couldn't resume" "$work/reboot-resume.log"; then
+  grep -A2 "Couldn't resume" "$work/reboot-resume.log" >&2
+  fail "hello-1 didn't resume after the reboot, and was booted instead"
+fi
+sleep 5
+read -r boot_after _ <<EOF
+$(beat)
+EOF
+[ "$boot_after" = "$boot_before" ] ||
+  fail "hello-1 booted again after the reboot ($boot_before, then $boot_after) instead of resuming"
+echo "ok: suspended before the reboot, resumed after it on the same guest boot"
+
 say "an environment from a prebuild"
 build_prebuild() {
   lv_click "/repos/$repo_id" build_prebuild "{\"box\":\"$box_id\"}" | grep -q "Building a prebuild" ||

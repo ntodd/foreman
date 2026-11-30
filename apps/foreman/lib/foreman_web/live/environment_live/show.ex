@@ -659,6 +659,20 @@ defmodule ForemanWeb.EnvironmentLive.Show do
         </p>
       </.callout>
 
+      <.callout
+        :if={
+          is_map(@env.box.reboot_plan) and @env.desired_state == "running" and
+            @env.observed_state == "suspended"
+        }
+        kind="info"
+        id="reboot-suspended"
+      >
+        <p class="font-medium">Suspended while {@env.box.name} reboots</p>
+        <p class="mt-0.5">
+          It picks up where it left off, processes and all, once the box is back.
+        </p>
+      </.callout>
+
       <%!-- Also after a failed stop or secrets write, which leave the state as it was. --%>
       <.callout
         :if={@env.status_message && not busy?(@env.observed_state)}

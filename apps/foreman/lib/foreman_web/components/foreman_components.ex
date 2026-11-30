@@ -211,7 +211,7 @@ defmodule ForemanWeb.ForemanComponents do
     <.callout :if={@needed} kind="warning" id="box-reboot-alert">
       <p class="text-[15px] font-semibold">This box needs a reboot</p>
       <p class="mt-1">
-        Updates installed on the box only take effect once it restarts. Its environments stop while it's down, and come back up on their own once the agent rejoins.
+        Updates installed on the box only take effect once it restarts. Its running environments can be suspended first, so they pick up where they left off once it's back.
       </p>
       <p :if={@box.livepatch} class="mt-1">
         An enabled kernel livepatch (Livepatch or kpatch) was detected. That doesn't establish that the pending updates are covered, so the reboot stays required.
@@ -222,13 +222,8 @@ defmodule ForemanWeb.ForemanComponents do
       <p :if={@can_reboot and not @box.can_restart} class="mt-2 text-xs">
         To reboot it from here, run the install command on the box again; it sets up what Foreman reboots it with.
       </p>
-      <:actions :if={@can_reboot and @box.can_restart}>
-        <.button
-          size="sm"
-          phx-click="run"
-          phx-value-type="box.restart"
-          data-confirm={"Reboot #{@box.name}? Its environments stop, and come back up once it rejoins."}
-        >Reboot now</.button>
+      <:actions :if={@can_reboot and @box.can_restart and is_nil(@box.reboot_plan)}>
+        <.button size="sm" phx-click="reboot_dialog">Reboot now</.button>
       </:actions>
     </.callout>
     """

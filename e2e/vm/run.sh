@@ -346,9 +346,20 @@ sudo install -d -m 0755 /var/lib/foreman-e2e
 sudo install -m 0644 "$E2E_GUEST_TAR" /var/lib/foreman-e2e/guest.tar
 # The fixture repo's host, which the agent refuses by default, and the
 # guest image this run built. A drop-in: the install script owns the unit.
+# The box's boot id comes from a file this run can change, so a reboot
+# can be stood in for (e2e/vm/fake-reboot).
+sudo sh -c 'cat /proc/sys/kernel/random/boot_id > /var/lib/foreman-e2e/boot_id'
+sudo rm -f /var/lib/foreman-e2e/rebooted
 sudo mkdir -p /etc/systemd/system/foreman-agent.service.d
-printf '[Service]\nEnvironment=FOREMAN_ALLOWED_GIT_HOSTS=%s FOREMAN_INSECURE_GIT_HOSTS=%s FOREMAN_GUEST_URL=file:///var/lib/foreman-e2e/guest.tar FOREMAN_GUEST_SHA256=%s FOREMAN_VM_CPUS=2 FOREMAN_VM_MEMORY_MB=3072 FOREMAN_VM_DISK_GB=20\n' \
+printf '[Service]\nEnvironment=FOREMAN_ALLOWED_GIT_HOSTS=%s FOREMAN_INSECURE_GIT_HOSTS=%s FOREMAN_GUEST_URL=file:///var/lib/foreman-e2e/guest.tar FOREMAN_GUEST_SHA256=%s FOREMAN_VM_CPUS=2 FOREMAN_VM_MEMORY_MB=3072 FOREMAN_VM_DISK_GB=20 FOREMAN_BOOT_ID_FILE=/var/lib/foreman-e2e/boot_id\n' \
   "$lan" "$lan" "$guest_sha" | sudo tee /etc/systemd/system/foreman-agent.service.d/e2e.conf >/dev/null
+# A reboot from Foreman runs e2e/vm/fake-reboot instead of rebooting this
+# machine: everything a reboot clears goes, the boot id changes, and the
+# agent starts again.
+sudo install -m 0755 e2e/vm/fake-reboot /var/lib/foreman-e2e/fake-reboot
+sudo mkdir -p /etc/systemd/system/foreman-restart.service.d
+printf '[Service]\nExecStart=\nExecStart=/var/lib/foreman-e2e/fake-reboot\n' |
+  sudo tee /etc/systemd/system/foreman-restart.service.d/e2e.conf >/dev/null
 # A machine an earlier run enrolled with another control plane enrolls again.
 reenroll=""
 if sudo test -s /var/lib/foreman-agent/identity.json; then reenroll=--reenroll; fi

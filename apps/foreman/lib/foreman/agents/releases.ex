@@ -464,13 +464,21 @@ defmodule Foreman.Agents.Releases do
   defp updating?(box), do: active_updates(box) != []
 
   # A prebuild's build runs for as long as an environment's, and a restart
-  # loses it just the same.
+  # loses it just the same. A box rebooting with its environments
+  # suspended waits too, until they've resumed: a VM only resumes under
+  # the agent that suspended it, and a new one would boot them afresh.
   defp busy?(box) do
     Repo.exists?(
       from o in Operation,
         where:
           o.box_id == ^box.id and (not is_nil(o.environment_id) or o.action == "box.prebuild") and
             o.status in ["dispatched", "running"]
-    )
+    ) or not is_nil(box.reboot_plan) or
+      Repo.exists?(
+        from e in Foreman.Environments.Environment,
+          where:
+            e.box_id == ^box.id and is_nil(e.destroyed_at) and e.desired_state == "running" and
+              e.observed_state == "suspended"
+      )
   end
 end
