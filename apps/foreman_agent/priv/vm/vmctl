@@ -12,9 +12,10 @@
 #   version
 #   resolvers                 (the box's upstream resolvers, for its firewall)
 #   landlock                  (whether the box's kernel can confine its VMs)
+#   pool                      (the address pool VMs get their /30s from)
 #   tap ENV_ID                (the tap the environment's VM has)
 #   adopt ENV_ID STAGE_NONCE GUEST_SHA256
-#   start ENV_ID CPUS MEMORY_MB GUEST_SHA256 AGENT_VERSION
+#   start ENV_ID CPUS MEMORY_MB GUEST_SHA256 AGENT_VERSION [SLOT]
 #   restore ENV_ID CPUS MEMORY_MB
 #   stop ENV_ID
 #   release ENV_ID
@@ -37,13 +38,17 @@
 #
 # Each VM gets a /30 from POOL (the first two octets of a /16): index n
 # is POOL.(n/64).(4*(n%64)+1) on the box and +2 in the guest, on tap
-# fm-vm<n>. The index is recorded under STATE until release, so a VM
-# restored from a snapshot comes back on the address it had.
+# fm-vm<n>, whose box end has the MAC 52:54:00:fb:<n> and the guest's
+# 52:54:00:fa:<n>. The index is recorded under STATE until release, so a
+# VM restored from a snapshot comes back on the address it had. Start can
+# name the index (SLOT): the control plane gives each environment one,
+# the same on every box, so a VM that moves keeps its tap, address and
+# MACs. A VM that isn't running gives up the index it had for that one.
 set -u
 # Byte ranges in the request's patterns, whatever the locale.
 export LC_ALL=C
 
-VERSION=4
+VERSION=5
 
 SRV=/srv/foreman
 AGENT_ROOT=/opt/foreman-agent
@@ -124,6 +129,39 @@ net_index() {
   return 1
 }
 
+# Takes index $2 for environment $1: its own already, or free (not
+# another VM's, nor quarantined). A VM that had another index gives it
+# up, as release does: its flows cleared, or the old index quarantined.
+claim_index() { # env_id, index
+  if [ -f "$STATE/nets/$2" ]; then
+    [ "$(cat "$STATE/nets/$2")" = "$1" ] && return 0
+    answer "error address slot $2 is another environment's"
+  fi
+  [ ! -e "$RETIRED/$2" ] || answer "error address slot $2 is still being cleared; try again after a reboot"
+  if [ "$legacy" = 1 ] && ! clear_flows "$POOL.$(($2 / 64)).$((4 * ($2 % 64) + 2))"; then
+    answer "error the existing address pool needs conntrack verification or a host reboot before reuse"
+  fi
+  if old=$(existing_index "$1"); then give_back "$old"; fi
+  (set -C && printf '%s\n' "$1" > "$STATE/nets/$2") 2>/dev/null ||
+    answer "error address slot $2 is another environment's"
+}
+
+# Gives index $1 back: its tap removed, its address's flows cleared (or
+# the index quarantined until a reboot clears them), its record removed.
+give_back() { # index
+  if ! ip link del "fm-vm$1" 2>/dev/null; then
+    links=$(ip -o link show) || answer "error could not list network interfaces"
+    if printf '%s\n' "$links" | awk -v name="fm-vm$1" '$2 == name ":" || index($2, name "@") == 1 { found=1 } END { exit !found }'; then
+      answer "error could not remove fm-vm$1"
+    fi
+  fi
+  if ! clear_flows "$POOL.$(($1 / 64)).$((4 * ($1 % 64) + 2))"; then
+    mkdir -p "$RETIRED" || answer "error could not create address quarantine"
+    touch "$RETIRED/$1" || answer "error could not quarantine address"
+  fi
+  rm -f "$STATE/nets/$1" || answer "error could not release address"
+}
+
 existing_index() {
   for f in "$STATE"/nets/*; do
     [ -f "$f" ] || continue
@@ -144,6 +182,9 @@ net_up() {
   host_ip=$POOL.$third.$((base + 1))
   guest_ip=$POOL.$third.$((base + 2))
   mac=$(printf '52:54:00:fa:%02x:%02x' $((n / 256)) $((n % 256)))
+  # The box's end, fixed for the slot: a guest moved here, or restored on
+  # a tap made again, still has it in its ARP cache.
+  tap_mac=$(printf '52:54:00:fb:%02x:%02x' $((n / 256)) $((n % 256)))
   # One group per address slot, retained for reuse. The VM keeps the agent
   # uid for its disks, but only this VM gets the group its tap requires.
   vm_group=foreman-tap$n
@@ -158,6 +199,7 @@ net_up() {
   ip tuntap add dev "$tap" mode tap user "$AGENT_USER" group "$vm_group" ||
     answer "error couldn't create $tap"
   sysctl -qw "net.ipv6.conf.$tap.disable_ipv6=1" 2>/dev/null || true
+  ip link set dev "$tap" address "$tap_mac" || answer "error couldn't set $tap's MAC"
   ip addr replace "$host_ip/30" dev "$tap" || answer "error couldn't address $tap"
   ip link set "$tap" up || answer "error couldn't bring $tap up"
 }
@@ -287,8 +329,11 @@ cmd_adopt() {
   answer "ok"
 }
 
-cmd_start() { # env_id cpus memory_mb guest_sha256 agent_version
-  [ "$#" -eq 5 ] || answer "error start takes ENV_ID CPUS MEMORY_MB GUEST_SHA256 AGENT_VERSION"
+cmd_start() { # env_id cpus memory_mb guest_sha256 agent_version [slot]
+  [ "$#" -eq 5 ] || [ "$#" -eq 6 ] ||
+    answer "error start takes ENV_ID CPUS MEMORY_MB GUEST_SHA256 AGENT_VERSION [SLOT]"
+  slot=${6-}
+  if [ -n "$slot" ]; then int_between "$slot" 0 16383 || answer "error bad address slot"; fi
   uuid_ok "$1" || answer "error bad environment id"
   check_size "$2" "$3"
   printf '%s' "$4" | grep -Eqx '[0-9a-f]{64}' || answer "error bad guest image"
@@ -305,10 +350,16 @@ cmd_start() { # env_id cpus memory_mb guest_sha256 agent_version
   systemctl is-active --quiet "foreman-vm-$id.service" && answer "ok running"
   ch=$(ch_binary) || answer "error the agent release has no cloud-hypervisor"
   prepare_pool
-  n=$(net_index "$id") || {
-    [ "$?" != 2 ] || answer "error the existing address pool needs conntrack verification or a host reboot before reuse"
-    answer "error no addresses left"
-  }
+  if [ -n "$slot" ]; then
+    mkdir -p "$STATE/nets" || answer "error cannot record addresses"
+    claim_index "$id" "$slot"
+    n=$slot
+  else
+    n=$(net_index "$id") || {
+      [ "$?" != 2 ] || answer "error the existing address pool needs conntrack verification or a host reboot before reuse"
+      answer "error no addresses left"
+    }
+  fi
   net_up "$n"
   queues=$cpus
   [ "$queues" -gt 4 ] && queues=4
@@ -407,22 +458,9 @@ clear_flows() {
 cmd_release() {
   if [ "$#" -ne 1 ] || ! uuid_ok "$1"; then answer "error release takes ENV_ID"; fi
   stop_unit "$1"
-  if n=$(existing_index "$1"); then
-    if ! ip link del "fm-vm$n" 2>/dev/null; then
-      links=$(ip -o link show) || answer "error could not list network interfaces"
-      if printf '%s\n' "$links" | awk -v name="fm-vm$n" '$2 == name ":" || index($2, name "@") == 1 { found=1 } END { exit !found }'; then
-        answer "error could not remove fm-vm$n"
-      fi
-    fi
-    address=$POOL.$((n / 64)).$((4 * (n % 64) + 2))
-    if ! clear_flows "$address"; then
-      # /run and the kernel's conntrack table both reset on host reboot.
-      mkdir -p "$RETIRED" || answer "error could not create address quarantine"
-      touch "$RETIRED/$n" || answer "error could not quarantine address"
-    fi
-
-    rm -f "$STATE/nets/$n" || answer "error could not release address"
-  fi
+  # /run and the kernel's conntrack table both reset on host reboot, so a
+  # quarantined index is free again after one.
+  if n=$(existing_index "$1"); then give_back "$n"; fi
   answer "ok"
 }
 
@@ -450,6 +488,7 @@ dispatch() {
   case "$request" in
     version) answer "ok $VERSION" ;;
     resolvers) answer "ok $(resolvers)" ;;
+    pool) answer "ok $POOL" ;;
     landlock) need_landlock && answer "ok" ;;
     tap) cmd_tap "$@" ;;
     start) cmd_start "$@" ;;

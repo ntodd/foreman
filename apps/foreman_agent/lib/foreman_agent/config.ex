@@ -78,6 +78,12 @@ defmodule ForemanAgent.Config do
             # its VM back (the control plane gives up at five hours).
             prebuild_timeout: 16_200_000,
             machine: ForemanAgent.VM.Machine.Cloud,
+            # Moves (ForemanAgent.VM.MoveReport): environments moving here
+            # come in on this interface's IPv4 address (the tailnet's), or
+            # on move_address when it's set, at move_port.
+            move_interface: "tailscale0",
+            move_address: nil,
+            move_port: 7311,
             tailscale_join_wait: :timer.seconds(30)
 
   @type t :: %__MODULE__{}

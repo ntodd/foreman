@@ -15,8 +15,7 @@ defmodule ForemanProtocol.ProtocolV6Test do
     "arch" => "linux-amd64"
   }
 
-  test "this build speaks protocol 10 and accepts VM agents back to 6" do
-    assert ForemanProtocol.version() == 10
+  test "this build accepts VM agents back to 6" do
     assert ForemanProtocol.oldest() == 6
     assert ForemanProtocol.compatible?(6)
     refute ForemanProtocol.compatible?(5)
@@ -24,7 +23,6 @@ defmodule ForemanProtocol.ProtocolV6Test do
     assert ForemanProtocol.compatible?(8)
     assert ForemanProtocol.compatible?(9)
     assert ForemanProtocol.compatible?(10)
-    refute ForemanProtocol.compatible?(11)
     refute ForemanProtocol.compatible?("6")
   end
 

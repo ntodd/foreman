@@ -20,6 +20,9 @@ defmodule ForemanAgent.VM.Helper do
   # has, which a resume checks its snapshot against.
   # Version 3 assigns each VM its own tap group.
   # Version 4 clears or quarantines addresses before assigning them again.
+  # Version 5 starts a VM on the address slot it's given, gives a tap's box
+  # end a MAC of its slot, and says its pool. Not required: an agent
+  # leaves slots out with an older helper.
   @version 4
   @timeout 60_000
 
@@ -75,16 +78,44 @@ defmodule ForemanAgent.VM.Helper do
     end
   end
 
-  @doc "Boots an environment's VM from its disks."
+  @doc """
+  Boots an environment's VM from its disks: on its address slot
+  (`spec.net_slot`) when it has one and the helper takes one (version
+  5), otherwise on whichever the helper picks.
+  """
   def start(config, env_id, spec) do
-    request(config, [
-      "start",
-      env_id,
-      Integer.to_string(spec.cpus),
-      Integer.to_string(spec.memory_mb),
-      spec.guest,
-      spec.agent_version
-    ])
+    slot =
+      case Map.get(spec, :net_slot) do
+        n when is_integer(n) -> if at_least?(config, 5), do: [Integer.to_string(n)], else: []
+        _ -> []
+      end
+
+    request(
+      config,
+      [
+        "start",
+        env_id,
+        Integer.to_string(spec.cpus),
+        Integer.to_string(spec.memory_mb),
+        spec.guest,
+        spec.agent_version
+      ] ++ slot
+    )
+  end
+
+  @doc "The address pool VMs get their /30s from (`10.250`), from a helper that says (version 5)."
+  @spec pool(Config.t()) :: {:ok, String.t()} | :error
+  def pool(config) do
+    with true <- at_least?(config, 5),
+         {:ok, [pool]} <- request(config, ["pool"]) do
+      {:ok, pool}
+    else
+      _ -> :error
+    end
+  end
+
+  defp at_least?(config, version) do
+    match?({:ok, v} when v >= version, installed_version(config))
   end
 
   @doc "Starts an environment's VM from its snapshot."

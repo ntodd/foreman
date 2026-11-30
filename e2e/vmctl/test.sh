@@ -117,7 +117,7 @@ check "failed locks never touch networking or units" test ! -e "$work/calls"
 check "failed locks never launch a unit" test ! -e "$work/last-run"
 
 # -- refusals --------------------------------------------------------------
-expect "says its version" "version" "ok 4"
+expect "says its version" "version" "ok 5"
 nonce=0123456789abcdef0123456789abcdef
 stage=$work/srv/vms/.adopt-$nonce
 expect "refuses a published VM id as an adoption stage" "adopt $env1 $env1 $guest" "error invalid adoption stage"
@@ -302,6 +302,39 @@ expect "releases another slot during an upgrade" "release $env1" "ok"
 expect "requires verification for a previously used pool" "start $env1 1 1024 $guest 1.2.3" "error .*conntrack.*reboot.*"
 rm "$work/fail-conntrack"
 expect "clears a legacy slot before allocating it" "start $env1 1 1024 $guest 1.2.3" "ok started fm-vm3 10.250.0.14"
+
+# -- address slots -----------------------------------------------------------
+# The control plane gives each environment a slot, the same on every box,
+# so a VM that moves keeps its tap, its address and its MAC.
+env3=1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f
+env4=2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a
+for env in $env3 $env4; do
+  mkdir -p "$work/srv/vms/$env"
+  : > "$work/srv/vms/$env/root.raw"
+  : > "$work/srv/vms/$env/data.raw"
+done
+expect "says its address pool" "pool" "ok 10.250"
+: > "$work/calls"
+expect "starts a VM on the slot it's given" "start $env3 1 1024 $guest 1.2.3 300" "ok started fm-vm300 10.250.4.178"
+check "gives the box's end of the tap a MAC of its slot's" grep -qx "ip link set dev fm-vm300 address 52:54:00:fb:01:2c" "$work/calls"
+check "before the tap comes up" sh -c "grep -n 'fm-vm300' '$work/calls' | grep -B100 'ip link set fm-vm300 up' | grep -q 'address 52:54:00:fb:01:2c'"
+check "the guest keeps the MAC of its slot" grep -q "tap=fm-vm300,mac=52:54:00:fa:01:2c" "$work/last-run"
+expect "says the slot's tap" "tap $env3" "ok fm-vm300"
+expect "refuses a slot another VM has" "start $env4 1 1024 $guest 1.2.3 300" "error address slot 300 is another environment's"
+expect "refuses a slot past the pool" "start $env4 1 1024 $guest 1.2.3 16384" "error bad address slot"
+expect "refuses a slot that isn't a number" "start $env4 1 1024 $guest 1.2.3 3x" "error unexpected characters|error bad address slot"
+expect "a running VM keeps the slot it has" "start $env3 1 1024 $guest 1.2.3 301" "ok running"
+sed -i.bak "/foreman-vm-$env3/d" "$work/units"
+: > "$work/calls"
+expect "a stopped VM moves to the slot it's given" "start $env3 1 1024 $guest 1.2.3 301" "ok started fm-vm301 10.250.4.182"
+check "and gives the old one back" test ! -e "$work/state/nets/300"
+check "after clearing the old address's flows" grep -Fxq "conntrack -D -f ipv4 --orig-src 10.250.4.178" "$work/calls"
+check "and removing the old tap" grep -q "ip link del fm-vm300" "$work/calls"
+expect "and the slot it gave up is free again" "start $env4 1 1024 $guest 1.2.3 300" "ok started fm-vm300 10.250.4.178"
+mkdir -p "$work/srv/vms/$env3/snapshot"
+: > "$work/srv/vms/$env3/snapshot/config.json"
+sed -i.bak "/foreman-vm-$env3/d" "$work/units"
+expect "a restore keeps its slot, whatever it's asked" "restore $env3 1 1024" "ok restored fm-vm301 10.250.4.182"
 
 [ "$failures" -eq 0 ] || { echo "$failures check(s) failed" >&2; exit 1; }
 echo "all checks passed"

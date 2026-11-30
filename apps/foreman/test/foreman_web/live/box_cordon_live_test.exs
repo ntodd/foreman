@@ -42,4 +42,28 @@ defmodule ForemanWeb.BoxCordonLiveTest do
     assert has_element?(view, "#box-cordoned")
     refute has_element?(view, "button", "Uncordon")
   end
+
+  test "the box says where it takes moves, and which boxes it moves with", %{
+    conn: conn,
+    user: user
+  } do
+    move = %{
+      "address" => "100.74.27.50",
+      "port" => 7311,
+      "cpu" => "AMD Ryzen Threadripper 9980X 64-Cores",
+      "cpu_flags" => String.duplicate("a", 64),
+      "kernel" => "6.12.118",
+      "guest" => String.duplicate("b", 64),
+      "pool" => "10.250"
+    }
+
+    box = box_fixture(owner_user_id: user.id, name: "desk", move: move)
+    box_fixture(owner_user_id: user.id, name: "twin", move: %{move | "address" => "100.74.27.51"})
+    box_fixture(owner_user_id: user.id, name: "xeon", move: %{move | "cpu" => "Intel"})
+
+    {:ok, view, _html} = live(conn, ~p"/boxes/#{box.id}")
+    assert has_element?(view, "#box-moves", "100.74.27.50:7311")
+    assert has_element?(view, "#box-moves", "twin")
+    refute has_element?(view, "#box-moves", "xeon")
+  end
 end

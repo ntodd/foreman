@@ -131,7 +131,8 @@ defmodule ForemanAgent.Connection do
       arch: Updater.target(),
       feature_version: Config.feature_version(Config.get()),
       in_flight: Ops.in_flight(),
-      vm: VM.Status.report(config)
+      vm: VM.Status.report(config),
+      move: VM.MoveReport.report(config)
     }
     |> Map.merge(Firewall.report(config))
     |> ForemanProtocol.dump_join()

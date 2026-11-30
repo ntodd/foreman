@@ -22,6 +22,8 @@ defmodule Foreman.Environments.Environment do
     # away; return_home says Foreman moves it back by itself once it can.
     belongs_to :preferred_box, Foreman.Boxes.Box
     field :return_home, :boolean, default: false
+    # The /30 its VM gets, the same on every box (Foreman.Environments.NetSlots).
+    field :net_slot, :integer
     field :branch, :string
     field :desired_authority, :map
     field :desired_state, :string, default: "running"

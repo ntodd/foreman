@@ -44,7 +44,9 @@ defmodule ForemanProtocol.Command do
                  {{:object,
                    enabled: {:boolean, default: false}, tags: {{:list, :ts_tag}, default: []}},
                   default: %{}},
-               registry_auth: @registry_auth
+               registry_auth: @registry_auth,
+               # Protocol 11: the VM's address slot (see env.start).
+               net_slot: {:net_slot, []}
              ]
 
   # What a prebuild is made from: the repo at a branch, with the Foreman
@@ -86,7 +88,12 @@ defmodule ForemanProtocol.Command do
         [
           limits: @start_limits,
           compose_env: {:env_map, default: %{}},
-          registry_auth: @registry_auth
+          registry_auth: @registry_auth,
+          # Protocol 11. The /30 the VM gets from the box's address pool,
+          # the same on every box (the control plane hands them out), so a
+          # VM that moves keeps its address. A VM keeps the slot it has
+          # while it runs or is suspended; the next cold boot takes this one.
+          net_slot: {:net_slot, []}
         ],
     "env.stop" => @env ++ [limits: @start_limits],
     # Protocol 6. Saves the environment's VM's memory to disk and stops
@@ -99,7 +106,8 @@ defmodule ForemanProtocol.Command do
           changed: {{:list, :env_name}, default: []},
           compose_env: {:env_map, default: %{}},
           # Protocol 4, and absent unless set (see env.start).
-          registry_auth: @registry_auth
+          registry_auth: @registry_auth,
+          net_slot: {:net_slot, []}
         ],
     "env.destroy" => @env,
     # `keep`: files to leave as they are rather than delete for being

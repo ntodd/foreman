@@ -26,7 +26,10 @@ defmodule ForemanProtocol do
   # 9: box.gc reports orphan disk candidates before the control plane authorizes deletion.
   # 10: box.prebuild can carry `compose_env`, for a repo that gives its
   # prebuilds its secrets.
-  @version 10
+  # 11: environments move between boxes. The join reports where the box
+  # takes moves in (`move`) and what a moving VM has to match there;
+  # commands that boot a VM carry its `net_slot`.
+  @version 11
 
   # Usually the protocol before this one is accepted too. Protocol 5
   # agents run environments on the box's shared Docker, which protocol 6
@@ -71,7 +74,20 @@ defmodule ForemanProtocol do
         default_memory_mb: {:positive_integer, []},
         host_cpus: {:positive_integer, []},
         host_memory_mb: {:positive_integer, []},
-        reflink: {:boolean, default: false}}, []}
+        reflink: {:boolean, default: false}}, []},
+    # Protocol 11. Where environments moving to this box come in (its
+    # tailnet address, absent when it has none), and what a VM moving with
+    # its memory needs to match here: the CPU, a digest of its feature
+    # flags, the kernel, the guest image and the address pool.
+    move:
+      {{:object,
+        address: {:ipv4, []},
+        port: {:port, []},
+        cpu: {:text, []},
+        cpu_flags: {:sha256, []},
+        kernel: {:text, []},
+        guest: {:sha256, []},
+        pool: {:text, []}}, []}
   ]
 
   @doc "Validates the payload an agent sends when it joins its topic."

@@ -90,6 +90,7 @@ defmodule Foreman.Fixtures do
         protocol_version: Map.get(attrs, :protocol_version, ForemanProtocol.version()),
         vm: Map.get(attrs, :vm),
         accepts_moves: Map.get(attrs, :accepts_moves, false),
+        move: Map.get(attrs, :move),
         placement_state: Map.get(attrs, :placement_state, "active"),
         feature_version: Map.get(attrs, :feature_version)
       }
