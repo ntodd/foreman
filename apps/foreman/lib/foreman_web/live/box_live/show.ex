@@ -121,7 +121,8 @@ defmodule ForemanWeb.BoxLive.Show do
       "memory_threshold" => box.memory_threshold,
       "owner_user_id" => box.owner_user_id,
       "shared_user_ids" => box.shared_user_ids,
-      "desired_agent_version" => box.desired_agent_version
+      "desired_agent_version" => box.desired_agent_version,
+      "accepts_moves" => box.accepts_moves
     }
   end
 
@@ -207,6 +208,15 @@ defmodule ForemanWeb.BoxLive.Show do
     end
   end
 
+  def handle_event(event, _params, socket) when event in ["cordon", "uncordon"] do
+    fun = if event == "cordon", do: &Boxes.cordon/2, else: &Boxes.uncordon/2
+
+    case fun.(socket.assigns.current_scope, socket.assigns.box) do
+      {:ok, _box} -> {:noreply, load(socket)}
+      {:error, _} -> {:noreply, put_flash(socket, :error, "Only admins can do that.")}
+    end
+  end
+
   def handle_event("retry_agent_update", _params, socket) do
     case Boxes.retry_agent_update(socket.assigns.current_scope, socket.assigns.box) do
       {:ok, box} ->
@@ -276,6 +286,9 @@ defmodule ForemanWeb.BoxLive.Show do
         </:subtitle>
         <:actions>
           <.badge :if={@summary.contention} color="amber">Contention</.badge>
+          <.badge :if={Boxes.cordoned?(@box)}>
+            {if @box.placement_state == "draining", do: "Draining", else: "Cordoned"}
+          </.badge>
           <.box_status online={@online} revoked={@box.revoked_at != nil} />
         </:actions>
       </.header>
@@ -288,6 +301,15 @@ defmodule ForemanWeb.BoxLive.Show do
           else: "Allow private networks"}
       </p>
       <.box_reboot_alert box={@box} can_reboot={Scope.admin?(@current_scope) and @online} />
+      <.callout :if={@box.placement_state == "cordoned"} kind="info" id="box-cordoned">
+        <p class="font-medium">Cordoned</p>
+        <p class="mt-1">
+          No new environments go on {@box.name}. Ones that prefer it go on another box for now. What's on it keeps running and can be started and stopped.
+        </p>
+        <:actions :if={Scope.admin?(@current_scope)}>
+          <.button size="sm" variant="ghost" phx-click="uncordon">Uncordon</.button>
+        </:actions>
+      </.callout>
       <.callout :if={@box.reboot_plan} kind="info" id="box-reboot-plan">
         <%= if @box.reboot_plan["op_id"] do %>
           <p class="font-medium">Rebooting {@box.name}</p>
@@ -518,6 +540,13 @@ defmodule ForemanWeb.BoxLive.Show do
                 data-confirm="Prune dangling images, old build cache and unused anonymous volumes on this box?"
               >Prune</.button>
               <.button
+                :if={@box.placement_state == "active"}
+                size="sm"
+                variant="ghost"
+                phx-click="cordon"
+                data-confirm={"Cordon #{@box.name}? No new environments go on it until it's uncordoned. What's on it keeps running."}
+              >Cordon</.button>
+              <.button
                 :if={@box.can_restart}
                 size="sm"
                 variant="ghost"
@@ -609,6 +638,16 @@ defmodule ForemanWeb.BoxLive.Show do
                     People it's shared with can run environments here. Anyone with Docker on a box can read every environment's secrets on it.
                   </p>
                 </fieldset>
+                <div>
+                  <.input
+                    field={@form[:accepts_moves]}
+                    type="checkbox"
+                    label="Take environments moved off other boxes"
+                  />
+                  <p class="mt-1.5 text-xs text-ink-3">
+                    When a box is drained, its environments can move here, whoever they belong to. It doesn't share the box for new environments.
+                  </p>
+                </div>
                 <.input
                   field={@form[:desired_agent_version]}
                   label="Pin the agent version"

@@ -28,6 +28,16 @@ defmodule Foreman.Boxes do
     scope |> list_boxes() |> Enum.filter(&Box.usable_by?(&1, user))
   end
 
+  @doc "Boxes that take environments moved off other boxes, whoever's they are."
+  def move_targets do
+    Repo.all(
+      from b in Box,
+        where: is_nil(b.revoked_at) and b.accepts_moves,
+        order_by: b.name,
+        preload: :owner_user
+    )
+  end
+
   def get_box!(id), do: Box |> Repo.get!(id) |> Repo.preload(:owner_user)
   def get_box(id), do: Repo.get(Box, id)
 
@@ -556,6 +566,28 @@ defmodule Foreman.Boxes do
   end
 
   def change_box(%Box{} = box, attrs \\ %{}), do: Box.settings_changeset(box, attrs)
+
+  @doc """
+  Cordons a box: no new environment goes on it, by Auto or because it's
+  preferred (one that prefers it goes elsewhere, away), until it's
+  uncordoned. What's on it carries on and can be started and stopped.
+  """
+  def cordon(%Scope{} = scope, %Box{} = box), do: set_placement_state(scope, box, "cordoned")
+
+  @doc "Lets a cordoned box take new environments again."
+  def uncordon(%Scope{} = scope, %Box{} = box), do: set_placement_state(scope, box, "active")
+
+  @doc "Whether a box takes no new environments (cordoned or draining)."
+  def cordoned?(%Box{placement_state: state}), do: state in ["cordoned", "draining"]
+
+  defp set_placement_state(scope, box, state) do
+    with :ok <- authorize_admin(scope) do
+      box = box |> Ecto.Changeset.change(placement_state: state) |> Repo.update!()
+      Audit.log(scope, "box.#{if state == "active", do: "uncordon", else: "cordon"}", box)
+      broadcast(box, :updated)
+      {:ok, box}
+    end
+  end
 
   @doc "Revokes a box: its key is deleted and its socket dropped. Its environments stay in the database."
   def revoke(%Scope{} = scope, %Box{} = box) do
