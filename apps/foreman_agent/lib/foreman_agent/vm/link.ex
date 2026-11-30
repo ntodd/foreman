@@ -377,7 +377,7 @@ defmodule ForemanAgent.VM.Link do
         else
           # Debug: whoever waits on a VM that's still starting asks again.
           Logger.debug(
-            "the VM at #{state.path} isn't running (#{inspect(reason, printable_limit: 100)})"
+            "the VM#{at(state)} isn't running (#{inspect(reason, printable_limit: 100)})"
           )
 
           {:stop, :normal, fail_all(state, "the environment's VM isn't running")}
@@ -408,7 +408,7 @@ defmodule ForemanAgent.VM.Link do
   # socket), or a socket that couldn't be read on.
   def handle_info({kind, socket, reason}, %{socket: socket} = state)
       when kind in [:tcp_error, :socket_failed] do
-    state = warn(state, "the connection to the VM at #{state.path} failed: #{inspect(reason)}")
+    state = warn(state, "the connection to the VM#{at(state)} failed: #{inspect(reason)}")
     {:noreply, disconnected(state)}
   end
 
@@ -485,6 +485,11 @@ defmodule ForemanAgent.VM.Link do
 
   defp socket_path(resolve) when is_function(resolve, 0), do: resolve.()
   defp socket_path(path), do: {:ok, path}
+
+  # Where the VM is, for a log line. A socket found by a function isn't
+  # looked up again just to say so.
+  defp at(%{path: path}) when is_binary(path), do: " at #{path}"
+  defp at(_state), do: ""
 
   # Any step after the socket opens can fail; the socket goes with it.
   defp connect(state) do
@@ -888,7 +893,7 @@ defmodule ForemanAgent.VM.Link do
         {{:value, oldest}, cancels} = :queue.out(state.cancels)
 
         Logger.warning(
-          "the VM at #{state.path} has #{@max_cancels} cancels it hasn't answered; " <>
+          "the VM#{at(state)} has #{@max_cancels} cancels it hasn't answered; " <>
             "giving up on the oldest (#{oldest})"
         )
 

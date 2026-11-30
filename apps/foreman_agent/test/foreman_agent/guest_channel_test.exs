@@ -71,7 +71,8 @@ defmodule ForemanAgent.GuestChannelTest do
 
   defp start_link(ctx, opts \\ []) do
     start_supervised!(
-      {Link, [socket: ctx.vsock, config: %{"allowed_git_hosts" => ["github.com"]}] ++ opts},
+      {Link,
+       Keyword.merge([socket: ctx.vsock, config: %{"allowed_git_hosts" => ["github.com"]}], opts)},
       id: :link
     )
   end
@@ -696,6 +697,37 @@ defmodule ForemanAgent.GuestChannelTest do
 
       assert_receive {:result, {:ok, %{"after" => true}}}, 3_000
       assert :counters.get(counter, 1) >= 2
+    end
+
+    # A box's links find their socket through a function, which a
+    # warning about the connection can't print as it is.
+    test "an oversized frame on a socket found by a function drops only the connection", ctx do
+      counter = :counters.new(1, [])
+
+      start_fake_vm(
+        ctx,
+        reactive(fn
+          %{"t" => "hello"} ->
+            :counters.add(counter, 1, 1)
+
+            if :counters.get(counter, 1) == 1,
+              do: [:binary.copy("x", 1_048_577)],
+              else: [hello()]
+
+          %{"t" => "cmd", "cmd" => %{"op_id" => op_id}} ->
+            [event("op.result", %{op_id: op_id, status: "ok", result: %{"after" => true}}, 1)]
+
+          _ ->
+            []
+        end)
+      )
+
+      link = start_link(ctx, socket: fn -> {:ok, ctx.vsock} end)
+      ref = Process.monitor(link)
+      run_async(link, command())
+
+      assert_receive {:result, {:ok, %{"after" => true}}}, 3_000
+      refute_received {:DOWN, ^ref, _, _, _}
     end
 
     test "a flood of tiny frames is paced by the per-frame cost, not just bytes", ctx do
