@@ -152,14 +152,44 @@ What runs where:
   made, with that user's own token, so a prebuild a few days old gives
   today's code (and rebuilds whatever layers changed). Files the hooks
   made in the tree, like `node_modules`, stay.
-- The prebuild clones with a GitHub token that reads the repo (and its
-  extra repos) and nothing else, and has no one's secrets: no user,
-  repo or environment secrets, no Tailscale key. A hook that needs a
-  secret fails in the prebuild, so keep those in `postStartCommand` or
-  make them skip without it.
+- The prebuild clones with a GitHub token that can only read the repo
+  (and its extra repos). By default it gets no secrets at all: no user,
+  repo, owner or environment secrets, and no Tailscale key. A hook that
+  needs a secret fails in the prebuild, so either keep those hooks in
+  `postStartCommand`, have them skip when the secret is missing, or
+  turn on **Use repo and owner secrets** (below).
 - Everyone whose GitHub token reads the repo and its extra repos gets
   what's on the disk; anyone else's environment builds from nothing.
   Don't have a hook write anything there you wouldn't commit.
+
+### Repo and owner secrets in prebuilds
+
+Some repos can't do much setup without a secret. An Elixir repo with
+private Hex packages, for example, can't run `mix deps.get` without its
+Hex key, so a prebuild without secrets skips the slowest part of the
+setup. For those, an admin can turn on **Use repo and owner secrets** in
+the repo's Prebuilds card. It's off by default, and it applies from the
+next build.
+
+With it on, the prebuild gets the repo's secrets and the owner secrets
+for the repo's owner, the same way an environment does: in
+`/run/foreman/secrets.env` for hooks, and for compose to interpolate. A
+repo secret overrides an owner secret with the same name. User and
+environment secrets are never included. The secrets live on the build
+VM's tmpfs and are gone when it shuts down, and they're hidden in the
+build log.
+
+Whatever the hooks write with those secrets, though, stays on the disk.
+Private packages a hook downloads, or a config file it writes a key
+into, end up in every environment that starts from the prebuild. With
+the GitHub App configured, only people whose GitHub token can read the
+repo start from it, and their environments get the same repo and owner
+secrets anyway. Still, check what your hooks write before turning this
+on.
+
+A box whose agent is older than this feature gets the secrets in
+`secrets.env` only, so hooks have them but compose doesn't. Update the
+box's agent to get both.
 
 Build again after the devcontainer or its base images change: a
 prebuild isn't refreshed on its own, and an environment from a stale one

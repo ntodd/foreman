@@ -144,6 +144,24 @@ defmodule ForemanWeb.RepoPrebuildsTest do
       assert has_element?(view, "#prebuild-#{box.id}", "can't run environments")
       refute has_element?(view, "#prebuild-#{box.id} button")
     end
+
+    test "turns the repo's secrets on for prebuilds, and off again", ctx do
+      {:ok, view, _html} = live(ctx.conn, ~p"/repos/#{ctx.repo.id}")
+
+      assert has_element?(view, "#prebuilds #prebuild-secrets", "Use repo and owner secrets")
+      refute has_element?(view, "#prebuild-secrets-switch[checked]")
+
+      view |> element("#prebuild-secrets-switch") |> render_click()
+
+      assert Repo.reload!(ctx.repo).prebuild_secrets
+      assert has_element?(view, "#prebuild-secrets-switch[checked]")
+      assert render(view) =~ "Rebuild for it to take effect"
+
+      view |> element("#prebuild-secrets-switch") |> render_click()
+
+      refute Repo.reload!(ctx.repo).prebuild_secrets
+      refute has_element?(view, "#prebuild-secrets-switch[checked]")
+    end
   end
 
   describe "a member" do

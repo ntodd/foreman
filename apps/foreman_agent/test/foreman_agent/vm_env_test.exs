@@ -1264,6 +1264,47 @@ defmodule ForemanAgent.VMEnvTest do
       assert File.ls!(root) == [@prebuild]
     end
 
+    test "a repo's secrets reach the build's hooks and compose, and go with its VM", ctx do
+      secrets = "export HEX_API_KEY='hexkey'\n"
+
+      assert {:ok, _} =
+               handle(
+                 prebuild_command(%{
+                   files: %{"github-token" => "ghs_clonetoken", "secrets.env" => secrets},
+                   compose_env: %{"HEX_API_KEY" => "hexkey"}
+                 })
+               )
+
+      assert_receive {:guest, "env.secrets.write", %{files: %{"secrets.env" => ^secrets}}}
+
+      assert_receive {:guest, "env.create",
+                      %{prebuild: true, compose_env: %{"HEX_API_KEY" => "hexkey"}}}
+
+      refute File.exists?(Path.join(ctx.config.secrets_root, @prebuild))
+    end
+
+    test "without secrets, the build's compose gets none", _ctx do
+      assert {:ok, _} = handle(prebuild_command())
+      assert_receive {:guest, "env.create", %{prebuild: true} = create}
+      assert create.compose_env == %{}
+    end
+
+    test "a failed build's message leaves out the repo's secrets", _ctx do
+      FakeMachine.configure(
+        test: self(),
+        handler: fn
+          %{type: "env.create"}, _log -> {:error, "mix deps.get failed: bad key hexkey"}
+          _cmd, _log -> {:ok, %{}}
+        end
+      )
+
+      assert {:error, message} =
+               handle(prebuild_command(%{compose_env: %{"HEX_API_KEY" => "hexkey"}}))
+
+      assert message =~ "mix deps.get failed"
+      refute message =~ "hexkey"
+    end
+
     test "a build that fails keeps nothing, and says why without the token", ctx do
       test = self()
 

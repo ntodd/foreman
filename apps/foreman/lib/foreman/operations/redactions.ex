@@ -2,8 +2,8 @@ defmodule Foreman.Operations.Redactions do
   @moduledoc """
   The secret values to scrub from each in-flight operation's logs and
   errors (see `ForemanProtocol.Redaction`). Filled when an operation is
-  sent; rebuilt from the environment's secrets if the control plane
-  restarted in between.
+  sent; rebuilt from the environment's secrets (or, for a prebuild, its
+  repo's) if the control plane restarted in between.
   """
   use GenServer
 
@@ -11,6 +11,8 @@ defmodule Foreman.Operations.Redactions do
 
   alias Foreman.Environments.Environment
   alias Foreman.Operations.Operation
+  alias Foreman.Prebuilds.Prebuild
+  alias Foreman.Repos.Repo, as: GitRepo
   alias Foreman.{Repo, Secrets}
   alias ForemanProtocol.{Command, Redaction}
 
@@ -113,12 +115,31 @@ defmodule Foreman.Operations.Redactions do
                 env -> env |> Secrets.resolve() |> Redaction.env_values() |> Redaction.prepare()
               end
 
+            # A prebuild can have its repo's secrets. Its clone token is
+            # gone, but the box hides that itself.
+            %Operation{action: "box.prebuild", id: id} ->
+              prebuild_values(id)
+
             _ ->
               []
           end
 
         :ets.insert(@table, {op_id, values})
         values
+    end
+  end
+
+  # Whether or not the repo still gives its prebuilds its secrets: an
+  # admin can turn that off while one builds.
+  defp prebuild_values(op_id) do
+    query = from p in Prebuild, where: p.op_id == ^op_id, preload: :repo
+
+    case Repo.one(query) do
+      %Prebuild{repo: %GitRepo{} = repo} ->
+        repo |> Secrets.for_prebuild() |> Redaction.env_values() |> Redaction.prepare()
+
+      _ ->
+        []
     end
   end
 

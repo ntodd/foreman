@@ -24,7 +24,9 @@ defmodule ForemanProtocol do
   # 7: start and stop carry the assigned limits for legacy VM record migration.
   # 8: the join reports VM defaults and host caps, and inventory carries boot sizes.
   # 9: box.gc reports orphan disk candidates before the control plane authorizes deletion.
-  @version 9
+  # 10: box.prebuild can carry `compose_env`, for a repo that gives its
+  # prebuilds its secrets.
+  @version 10
 
   # Usually the protocol before this one is accepted too. Protocol 5
   # agents run environments on the box's shared Docker, which protocol 6

@@ -5,10 +5,12 @@ defmodule ForemanAgent.VM.Prebuild do
 
   `box.prebuild` makes one in a VM of its own, the way an environment is
   made: `env.create` in the guest under the prebuild's id, with a GitHub
-  token to clone with and nobody's secrets. Tailscale gets no key, so
-  nothing joins the tailnet. The token lives on the guest's tmpfs, so it
-  goes when the guest powers off, before the disk is kept. Then the data
-  disk is kept as `<prebuilds_root>/<id>/data.raw`.
+  token to clone with and no user's secrets. A repo can give its
+  prebuilds its own and its owner's secrets; they come in `files` and
+  `compose_env` like an environment's. Tailscale gets no key, so nothing
+  joins the tailnet. The token and any secrets live on the guest's tmpfs,
+  so they're gone when the guest powers off, before the disk is kept.
+  Then the data disk is kept as `<prebuilds_root>/<id>/data.raw`.
 
   An `env.create` that names the prebuild starts from a copy of that disk
   (a reflink where the filesystem has them, see `ForemanAgent.VM.Env`),
@@ -87,6 +89,8 @@ defmodule ForemanAgent.VM.Prebuild do
         branch: p.branch,
         config_path: p.config_path,
         files: p.files,
+        # Set only when the repo gives its prebuilds its secrets.
+        compose_env: Map.get(p, :compose_env, %{}),
         tailscale: p.tailscale,
         limits: Map.get(p, :limits, %{}),
         prebuild: true

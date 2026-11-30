@@ -236,7 +236,7 @@ The prototype table is in [Appendix A](#appendix-a-firewall-prototype). It loads
 ## Secrets
 
 - **SEC-1 (Proposed):** secrets go to the guest over vsock after boot, and the guest agent writes them to tmpfs as the host agent does today. The ordering after a box reboot stays as it is: secrets, then start.
-- **SEC-2 (Proposed):** a prebuild never holds secrets. A prebuild is built with no user secrets, no GitHub token and no Tailscale auth key in the guest.
+- **SEC-2 (Proposed):** a prebuild never holds secrets. A prebuild is built with no user secrets, no GitHub token and no Tailscale auth key in the guest. Later amended: a repo can opt in to giving its prebuilds its own and its owner's secrets (see "Repo and owner secrets in prebuilds" in `docs/setup/repos.md`). User secrets and Tailscale keys still never reach a prebuild.
 - **SEC-3 (Proposed):** a memory snapshot holds whatever was in the guest's memory, secrets included. Today secrets only ever touch tmpfs, so suspending to disk is a change to the security model. Snapshot files are 0600, owned by the agent, deleted on resume and on destroy, and never copied off the box.
 - **SEC-4 (Proposed):** the box no longer holds every environment's secrets in a directory the agent user can read. They pass through the host agent's memory on the way to the guest.
 

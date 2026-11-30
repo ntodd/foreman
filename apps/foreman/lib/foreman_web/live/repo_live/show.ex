@@ -159,6 +159,27 @@ defmodule ForemanWeb.RepoLive.Show do
     end
   end
 
+  def handle_event("toggle_prebuild_secrets", _params, socket) do
+    repo = socket.assigns.repo
+    enabled? = not repo.prebuild_secrets
+
+    case Repos.set_prebuild_secrets(socket.assigns.current_scope, repo, enabled?) do
+      {:ok, updated} ->
+        message =
+          if enabled?,
+            do: "Prebuilds will use the repo and owner secrets. Rebuild for it to take effect.",
+            else: "Prebuilds won't use the repo and owner secrets. Rebuild for it to take effect."
+
+        {:noreply,
+         socket
+         |> assign(:repo, %{repo | prebuild_secrets: updated.prebuild_secrets})
+         |> put_flash(:info, message)}
+
+      {:error, _} ->
+        {:noreply, put_flash(socket, :error, "Couldn't save that.")}
+    end
+  end
+
   def handle_event("build_prebuild", %{"box" => box_id}, socket) do
     with %{} = box <- Boxes.get_box(box_id),
          {:ok, _} <- Prebuilds.build(socket.assigns.current_scope, socket.assigns.repo, box) do
@@ -326,6 +347,26 @@ defmodule ForemanWeb.RepoLive.Show do
             <:subtitle>
               A new environment of {@repo.default_branch} on a box with a ready prebuild starts from it, with the clone and the devcontainer's images already there. Build again after the devcontainer changes.
             </:subtitle>
+            <div
+              id="prebuild-secrets"
+              class="flex items-start justify-between gap-4 border-b border-line px-5 py-3"
+            >
+              <div class="min-w-0">
+                <label for="prebuild-secrets-switch" class="text-sm font-medium text-ink">
+                  Use repo and owner secrets
+                </label>
+                <p class="mt-0.5 text-xs text-ink-3">
+                  Builds get this repo's secrets and the owner secrets set for {@repo.owner.login}, so setup steps that need them, like fetching private packages, can run. People's own secrets are never used. Anything the setup writes is saved on the disk that new environments of this repo start from.
+                </p>
+              </div>
+              <input
+                id="prebuild-secrets-switch"
+                type="checkbox"
+                class="switch mt-0.5 shrink-0"
+                checked={@repo.prebuild_secrets}
+                phx-click="toggle_prebuild_secrets"
+              />
+            </div>
             <ul class="divide-y divide-line">
               <.prebuild_box
                 :for={box <- @prebuild_boxes}

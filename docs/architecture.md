@@ -236,7 +236,8 @@ As a result, environments don't come back after a reboot until the control plane
 An admin has a box build a prebuild of a repo's default branch
 (`box.prebuild`). The box runs an `env.create` in a VM of its own under
 the prebuild's id, with an installation token that reads the repo and no
-one's secrets, tells the guest it's a prebuild (it also pulls its
+one's secrets (or, if the repo turns on **Use repo and owner secrets**,
+the repo's and its owner's secrets, never a user's), tells the guest it's a prebuild (it also pulls its
 Dockerfiles' base images by tag, so later builds don't ask the registry
 about them), powers it off and keeps the data disk as
 `/srv/foreman/prebuilds/<id>/data.raw`. The VM it was built in is never
