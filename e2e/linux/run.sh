@@ -236,8 +236,9 @@ wait_for "rollback state cleared for pinned release" 60 no_rollback_state
 say "self-update to 0.1.1"
 n=$(joins box1 0.1.1)
 cp_eval 'E2E.desire_version("0.1.1")'
-# The running control plane sends the update on the agent's next connect.
-box systemctl restart foreman-agent
+# The running control plane's minutely check sends the update. Restarting
+# the agent to hurry it along could kill an update that check had just
+# sent, and the control plane waits ten minutes before sending it again.
 wait_for "agent on 0.1.1" 240 joined_more box1 "$n" 0.1.1
 current_is 0.1.1 || fail "current isn't 0.1.1"
 # Once the new release has joined, the agent clears the rollback state, so

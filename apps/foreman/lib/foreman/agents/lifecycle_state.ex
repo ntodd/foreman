@@ -112,7 +112,9 @@ defmodule Foreman.Agents.LifecycleState do
   defp reconcile_scan(box_id, %{status: "ok", result: %{"environments" => entries}})
        when is_list(entries) do
     with true <- Enum.all?(entries, &is_map/1),
-         # Raw VM inventory also carries OOM data delivered by a separate report.
+         # The box reports a VM killed for memory on its own too, but this
+         # scan can restart the VM first, which resets the box's record.
+         :ok <- record_vm_ooms(box_id, entries),
          entries = Enum.map(entries, &Map.delete(&1, "oom_killed_at")),
          {:ok, event} <- ForemanProtocol.Event.new("box.inventory", %{environments: entries}) do
       Foreman.Environments.reconcile_inventory(box_id, event.payload.environments)
@@ -120,6 +122,14 @@ defmodule Foreman.Agents.LifecycleState do
   end
 
   defp reconcile_scan(_, _), do: :error
+
+  defp record_vm_ooms(box_id, entries) do
+    for %{"env_id" => env_id, "oom_killed_at" => at} <- entries,
+        is_binary(env_id) and is_integer(at),
+        do: Foreman.Environments.record_vm_oom(box_id, env_id, at)
+
+    :ok
+  end
 
   def result(
         box_id,
