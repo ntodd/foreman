@@ -43,6 +43,9 @@ defmodule Foreman.Boxes.Box do
     field :placement_state, :string, default: "active"
     # Environments moved off other boxes can come here, whoever's they are.
     field :accepts_moves, :boolean, default: false
+    # A drain under way (Foreman.Moves.drain/3): who asked, when, and the
+    # environments it couldn't move and why.
+    field :drain, :map
     # Protocol 11 (string keys): address and port moves come in on, and
     # cpu, cpu_flags, kernel, guest and pool, which a VM moving with its
     # memory has to match. See Foreman.Boxes.move_group/1.

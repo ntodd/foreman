@@ -49,7 +49,8 @@ config :foreman, Oban,
        {"*/5 * * * *", Foreman.Jobs.Housekeeping},
        {"23 * * * *", Foreman.Jobs.PruneMetrics},
        {"* * * * *", Foreman.Jobs.Dispatch},
-       {"*/5 * * * *", Foreman.Jobs.CheckForUpdates}
+       {"*/5 * * * *", Foreman.Jobs.CheckForUpdates},
+       {"*/5 * * * *", Foreman.Jobs.ReturnHome}
      ]}
   ]
 

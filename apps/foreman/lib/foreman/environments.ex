@@ -1131,6 +1131,7 @@ defmodule Foreman.Environments do
     broadcast(env)
     Server.kick(env.id)
     reboot_step(op)
+    Foreman.Moves.result(op)
   end
 
   @doc "What follows a recorded result: tell the UI, clean up, send the next operation."
@@ -1151,6 +1152,7 @@ defmodule Foreman.Environments do
 
     Server.kick(env.id)
     reboot_step(op)
+    Foreman.Moves.result(op)
     :ok
   end
 
@@ -1517,7 +1519,13 @@ defmodule Foreman.Environments do
     :ok
   end
 
+  # Mid-move, the environment answers to its move: what either box says
+  # of it is about the copy being sent or received.
   defp reconcile_entry(env, inv) do
+    if Foreman.Moves.active?(env.id), do: :ok, else: reconcile_present(env, inv)
+  end
+
+  defp reconcile_present(env, inv) do
     observed = if inv, do: inv.state, else: "missing"
     Agents.LifecycleState.record(env.box_id, env.id, observed)
 
@@ -1657,8 +1665,9 @@ defmodule Foreman.Environments do
       %Environment{box_id: ^box_id, destroyed_at: nil} = env ->
         Agents.LifecycleState.record(box_id, env_id, state)
 
-        unless lifecycle_active?(env.id) or env.observed_state == state,
-          do: update_env!(env, %{observed_state: state})
+        unless lifecycle_active?(env.id) or env.observed_state == state or
+                 Foreman.Moves.active?(env.id),
+               do: update_env!(env, %{observed_state: state})
 
         :ok
 

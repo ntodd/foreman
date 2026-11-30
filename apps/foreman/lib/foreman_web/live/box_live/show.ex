@@ -96,6 +96,7 @@ defmodule ForemanWeb.BoxLive.Show do
     |> sync_form(box)
     |> assign(:running, Enum.count(envs, &running?/1))
     |> assign(:move_peers, Boxes.move_peers(box))
+    |> assign(:drain, if(box.placement_state == "draining", do: Foreman.Moves.drain_status(box)))
     |> assign(:reboot_waiting, if(box.reboot_plan, do: Reboots.waiting_for(box), else: 0))
     |> assign(:target_version, Releases.target_version(box))
     |> assign(:fleet_version, box.arch && Releases.fleet_version(box.arch))
@@ -209,6 +210,15 @@ defmodule ForemanWeb.BoxLive.Show do
     end
   end
 
+  def handle_event(event, _params, socket) when event in ["drain", "undrain"] do
+    fun = if event == "drain", do: &Foreman.Moves.drain/2, else: &Foreman.Moves.undrain/2
+
+    case fun.(socket.assigns.current_scope, socket.assigns.box) do
+      {:ok, _box} -> {:noreply, load(socket)}
+      {:error, _} -> {:noreply, put_flash(socket, :error, "Only admins can do that.")}
+    end
+  end
+
   def handle_event(event, _params, socket) when event in ["cordon", "uncordon"] do
     fun = if event == "cordon", do: &Boxes.cordon/2, else: &Boxes.uncordon/2
 
@@ -302,6 +312,28 @@ defmodule ForemanWeb.BoxLive.Show do
           else: "Allow private networks"}
       </p>
       <.box_reboot_alert box={@box} can_reboot={Scope.admin?(@current_scope) and @online} />
+      <.callout :if={@drain} kind="info" id="box-draining">
+        <%= if @drain.left == 0 do %>
+          <p class="font-medium">Drained</p>
+          <p class="mt-1">
+            Nothing is on {@box.name} now, and nothing new goes on it. It's safe to reboot or work on. End the drain to have its environments come back.
+          </p>
+        <% else %>
+          <p class="font-medium">Draining</p>
+          <p class="mt-1">
+            {@drain.left} {if @drain.left == 1, do: "environment", else: "environments"} left, {@drain.moving} moving now. Each goes to the box that suits it best, and comes back once the drain ends.
+          </p>
+          <ul :if={@drain.stuck != []} class="mt-2 list-disc pl-5 text-xs">
+            <li :for={stuck <- @drain.stuck}>
+              <span class="font-mono">{stuck.slug}</span> can't move: {stuck.reason}
+            </li>
+          </ul>
+        <% end %>
+        <:actions :if={Scope.admin?(@current_scope)}>
+          <.button size="sm" variant="ghost" phx-click="undrain">End the drain</.button>
+        </:actions>
+      </.callout>
+
       <.callout :if={@box.placement_state == "cordoned"} kind="info" id="box-cordoned">
         <p class="font-medium">Cordoned</p>
         <p class="mt-1">
@@ -540,6 +572,14 @@ defmodule ForemanWeb.BoxLive.Show do
                 disabled={not @online}
                 data-confirm="Prune dangling images, old build cache and unused anonymous volumes on this box?"
               >Prune</.button>
+              <.button
+                :if={@box.placement_state in ["active", "cordoned"]}
+                size="sm"
+                variant="ghost"
+                phx-click="drain"
+                disabled={not @online}
+                data-confirm={"Drain #{@box.name}? Its environments move to other boxes, a couple at a time, and come back once the drain ends. Running ones stop, move and start again, unless they can keep their memory."}
+              >Drain</.button>
               <.button
                 :if={@box.placement_state == "active"}
                 size="sm"

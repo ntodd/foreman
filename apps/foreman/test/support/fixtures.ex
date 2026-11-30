@@ -113,6 +113,7 @@ defmodule Foreman.Fixtures do
       repo_github_id: repo.github_id,
       user_id: user.id,
       box_id: box.id,
+      preferred_box_id: Map.get(attrs, :preferred_box_id, box.id),
       branch: Map.get(attrs, :branch, "main"),
       desired_state: Map.get(attrs, :desired_state, "running"),
       observed_state: Map.get(attrs, :observed_state, "running"),

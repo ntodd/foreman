@@ -124,6 +124,36 @@ defmodule ForemanProtocol.Command do
     # `ForemanProtocol.Connect`). Sent only to agents that reported hooks.
     "env.connect" =>
       @env ++ [hook: {:connect_name, required: true}, action: {:connect_name, required: true}],
+    # Protocol 11. Moving an environment to another box: the box it goes
+    # to gets ready for it (env.move_in), the box it's on sends it there
+    # over the tailnet (env.move_out), each with the move's id and secret
+    # token. `mode`: cold (its disks, the VM off), suspended (its disks and
+    # its saved memory) or live (running, with its memory). When both
+    # have answered, each is told how it ended (env.move_done): the box it
+    # left deletes its copy, or keeps it when the move was called off.
+    "env.move_in" => [
+      env_id: {:uuid, required: true},
+      slug: {:slug, required: true},
+      move_id: {:uuid, required: true},
+      token: {:base64, required: true},
+      mode: {{:enum, ~w(cold suspended live)}, required: true},
+      limits: @start_limits,
+      net_slot: {:net_slot, []},
+      from: {:slug, []}
+    ],
+    "env.move_out" => [
+      env_id: {:uuid, required: true},
+      slug: {:slug, required: true},
+      move_id: {:uuid, required: true},
+      token: {:base64, required: true},
+      mode: {{:enum, ~w(cold suspended live)}, required: true},
+      to: {:hostname, required: true}
+    ],
+    "env.move_done" => [
+      env_id: {:uuid, required: true},
+      move_id: {:uuid, required: true},
+      outcome: {{:enum, ~w(moved aborted)}, required: true}
+    ],
     "box.inventory" => [],
     "box.stats" => [],
     # `prebuilds` (protocol 6): the prebuilds the control plane knows on
@@ -146,7 +176,7 @@ defmodule ForemanProtocol.Command do
     ]
   }
 
-  @redacted [:files, :compose_env, :registry_auth]
+  @redacted [:files, :compose_env, :registry_auth, :token]
 
   @doc "All command types."
   def types, do: Map.keys(@specs)

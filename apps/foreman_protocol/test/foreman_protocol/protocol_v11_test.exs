@@ -84,4 +84,58 @@ defmodule ForemanProtocol.ProtocolV11Test do
     assert {:error, _} = Command.new("env.start", Map.put(env, :net_slot, 16_384))
     assert {:error, _} = Command.new("env.start", Map.put(env, :net_slot, -1))
   end
+
+  describe "moves" do
+    @token Base.encode64(:crypto.strong_rand_bytes(32))
+
+    defp move(extra) do
+      Map.merge(
+        %{
+          env_id: ForemanProtocol.uuid(),
+          slug: "hello-1",
+          move_id: ForemanProtocol.uuid(),
+          token: @token,
+          mode: "suspended"
+        },
+        extra
+      )
+    end
+
+    test "env.move_in has the box that takes it get ready for it" do
+      assert {:ok, cmd} =
+               Command.new(
+                 "env.move_in",
+                 move(%{limits: %{cpus: 2, memory_mb: 4096}, net_slot: 7, from: "desk"})
+               )
+
+      assert cmd.payload.mode == "suspended"
+      assert cmd.payload.net_slot == 7
+    end
+
+    test "env.move_out sends it to where the other box takes moves" do
+      assert {:ok, cmd} = Command.new("env.move_out", move(%{to: "100.74.27.51:7311"}))
+      assert cmd.payload.to == "100.74.27.51:7311"
+      assert {:error, _} = Command.new("env.move_out", move(%{to: "not a host; rm"}))
+    end
+
+    test "a move is cold, suspended or live" do
+      assert {:error, _} = Command.new("env.move_out", move(%{mode: "teleport", to: "a:1"}))
+    end
+
+    test "the token is a secret, and never shown" do
+      {:ok, cmd} = Command.new("env.move_out", move(%{to: "100.74.27.51:7311"}))
+      refute inspect(cmd) =~ @token
+    end
+
+    test "env.move_done tells each box how it ended" do
+      for outcome <- ["moved", "aborted"] do
+        assert {:ok, _} =
+                 Command.new("env.move_done", %{
+                   env_id: ForemanProtocol.uuid(),
+                   move_id: ForemanProtocol.uuid(),
+                   outcome: outcome
+                 })
+      end
+    end
+  end
 end

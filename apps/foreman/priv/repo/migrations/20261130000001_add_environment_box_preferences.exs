@@ -13,5 +13,8 @@ defmodule Foreman.Repo.Migrations.AddEnvironmentBoxPreferences do
     end
 
     create index(:environments, [:preferred_box_id])
+
+    # Every environment so far was put on the box someone picked.
+    execute "UPDATE environments SET preferred_box_id = box_id", ""
   end
 end
