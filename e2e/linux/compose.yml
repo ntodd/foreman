@@ -26,7 +26,7 @@ services:
 
   git:
     # Docker Hub's busybox, from its ECR Public mirror (no anonymous rate limit).
-    image: mirror.gcr.io/library/busybox:1.37
+    image: public.ecr.aws/docker/library/busybox:1.37
     command: ["httpd", "-f", "-v", "-p", "8080", "-h", "/srv"]
 
   box:
