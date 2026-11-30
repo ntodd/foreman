@@ -61,8 +61,13 @@ defmodule ForemanAgent.VM.Move.Plane do
             progress.(bytes)
             await_send(port, progress, outcome)
 
-          {:ok, %{"event" => "sent"}} ->
-            await_send(port, progress, :ok)
+          {:ok, %{"event" => "sent"} = event} ->
+            timing = Map.take(event, ["pause_ms", "final_sync_ms"])
+            await_send(port, progress, if(timing == %{}, do: :ok, else: {:ok, timing}))
+
+          {:ok, %{"event" => "failed", "reason" => reason, "handover" => true}}
+          when is_binary(reason) ->
+            await_send(port, progress, {:error, reason, %{"handover" => true}})
 
           {:ok, %{"event" => "failed", "reason" => reason}} when is_binary(reason) ->
             await_send(port, progress, {:error, reason})

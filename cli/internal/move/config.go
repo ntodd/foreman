@@ -170,6 +170,10 @@ type Event struct {
 	Reason   string          `json:"reason,omitempty"`
 	Handover *bool           `json:"handover,omitempty"`
 	JSON     json.RawMessage `json:"json,omitempty"`
+	// On a live move's "sent": how long the VM was paused at the switch
+	// (from State to the answer to Complete) and the final disk sync in it.
+	PauseMS     *int64 `json:"pause_ms,omitempty"`
+	FinalSyncMS *int64 `json:"final_sync_ms,omitempty"`
 }
 
 func failedEvent(moveID, reason string, handover *bool) Event {

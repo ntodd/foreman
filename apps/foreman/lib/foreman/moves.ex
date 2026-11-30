@@ -209,6 +209,8 @@ defmodule Foreman.Moves do
   defp mode(%{observed_state: "suspended"}, :live), do: {:ok, "suspended", false}
   defp mode(%{observed_state: "suspended"}, :cold), do: {:ok, "cold", false}
 
+  defp mode(%{observed_state: "running"}, :live), do: {:ok, "live", false}
+
   defp mode(%{observed_state: state}, _kind) when state in ["running", "partial"],
     do: {:ok, "cold", true}
 
@@ -364,15 +366,30 @@ defmodule Foreman.Moves do
 
   def result(_op), do: :ok
 
+  # Once both have succeeded, it's moved. A failure before a live move's
+  # switch, or of a cold or suspended one, calls it off. After the switch
+  # (the box it's on says `handover`), the VM it had is gone, so the box it
+  # went to decides: running there, it's moved; not, it starts again from
+  # its disks where it was.
   defp transfer_result(move, op) do
-    if op.status == "succeeded" do
-      side = if op.action == "move_in", do: "in", else: "out"
-      results = Map.put(move.result || %{}, side, op.result || %{})
-      move = move |> Ecto.Changeset.change(result: results) |> Repo.update!()
-      if Map.has_key?(results, "in") and Map.has_key?(results, "out"), do: commit(move)
-    else
-      fail(move, op.error || op.status)
+    side = if op.action == "move_in", do: "in", else: "out"
+    outcome = if op.status == "succeeded", do: op.result || %{}, else: failed(op)
+    results = Map.put(move.result || %{}, side, outcome)
+    move = move |> Ecto.Changeset.change(result: results) |> Repo.update!()
+
+    case {results["in"], results["out"]} do
+      {%{"failed" => error}, %{"handover" => true}} -> lost(move, error)
+      {%{"failed" => error}, _out} -> fail(move, error)
+      {nil, %{"failed" => _, "handover" => true}} -> :ok
+      {%{}, %{"failed" => _, "handover" => true}} -> commit(move)
+      {_in, %{"failed" => error}} -> fail(move, error)
+      {%{} = _in, %{} = _out} -> commit(move)
+      _waiting -> :ok
     end
+  end
+
+  defp failed(op) do
+    Map.merge(%{"failed" => op.error || op.status}, Map.take(op.result || %{}, ["handover"]))
   end
 
   defp commit(move) do
@@ -406,10 +423,19 @@ defmodule Foreman.Moves do
     move = Repo.reload!(move)
     send_done(move, :from, "moved")
 
-    if move.start_after do
-      user = move.user_id && Foreman.Accounts.get_user(move.user_id)
-      Environments.enqueue(env, "secrets_write", %{}, user)
-      Environments.enqueue(env, "start", %{}, user)
+    user = move.user_id && Foreman.Accounts.get_user(move.user_id)
+
+    cond do
+      move.start_after ->
+        Environments.enqueue(env, "secrets_write", %{}, user)
+        Environments.enqueue(env, "start", %{}, user)
+
+      # It came running: the new box keeps its files too, for its next boot.
+      env.observed_state == "running" ->
+        Environments.enqueue(env, "secrets_write", %{}, user)
+
+      true ->
+        :ok
     end
 
     Environments.broadcast(env)
@@ -433,6 +459,23 @@ defmodule Foreman.Moves do
     do: %{return_home: env.preferred_box_id != nil and env.preferred_box_id != to}
 
   defp preference_after(_env, _move), do: %{return_home: false}
+
+  # A live move that lost its VM after the switch: the box it was on has
+  # its disks as they were at the switch, so it starts again there.
+  defp lost(move, error) do
+    fail(
+      %{move | prior_state: "stopped"},
+      "#{error}. It starts again from its disks on the box it was on"
+    )
+
+    env = Repo.get!(Environment, move.environment_id)
+
+    if env.desired_state == "running" do
+      user = move.user_id && Foreman.Accounts.get_user(move.user_id)
+      Environments.enqueue(env, "secrets_write", %{}, user)
+      Environments.enqueue(env, "start", %{}, user)
+    end
+  end
 
   defp fail(move, error) do
     Repo.transact(fn ->
@@ -617,13 +660,19 @@ defmodule Foreman.Moves do
   running one waits for a stop or a suspend, since moving it now would
   restart it. #{@at_once} at a time onto each box. With a box id, only
   the ones going back to that box.
+
+  A running one goes live, when it can (the two boxes are in a move
+  group), and waits for a quiet spell first, so the pause at the switch
+  is less likely to land mid-keystroke: its CPU under 15% of a core over
+  the last quarter hour, or an hour of waiting. One that would
+  have to stop to move waits for a stop or a suspend.
   """
   def return_home(box_id \\ nil) do
     query =
       from e in Environment,
         where: e.return_home and is_nil(e.destroyed_at) and not is_nil(e.preferred_box_id),
         where: e.preferred_box_id != e.box_id,
-        where: e.observed_state in ["stopped", "suspended"],
+        where: e.observed_state in ["stopped", "suspended", "running"],
         preload: [:box, :preferred_box, :user, repo: :owner]
 
     query = if box_id, do: where(query, [e], e.preferred_box_id == ^box_id), else: query
@@ -636,11 +685,48 @@ defmodule Foreman.Moves do
 
       envs
       |> Enum.reject(&(active?(&1.id) or busy?(&1)))
+      |> Enum.filter(&ready_to_go?/1)
       |> Enum.take(max(room, 0))
       |> Enum.each(&start(%Scope{}, &1, &1.preferred_box, reason: "return"))
     end)
 
     :ok
+  end
+
+  @quiet_percent 15
+  @wait_at_most_s 3600
+
+  defp ready_to_go?(%Environment{observed_state: "running"} = env) do
+    with :live <- Boxes.move_kind(env.box, env.preferred_box),
+         true <- quiet?(env) or waited_long_enough?(env) do
+      :persistent_term.erase({__MODULE__, :waiting, env.id})
+      true
+    else
+      _ -> false
+    end
+  end
+
+  defp ready_to_go?(_env), do: true
+
+  defp quiet?(env) do
+    case Foreman.Capacity.Tracker.average(env.id) do
+      %{cpu_percent: cpu} -> cpu < @quiet_percent
+      nil -> false
+    end
+  end
+
+  defp waited_long_enough?(env) do
+    key = {__MODULE__, :waiting, env.id}
+    now = System.system_time(:second)
+
+    case :persistent_term.get(key, nil) do
+      nil ->
+        :persistent_term.put(key, now)
+        false
+
+      since ->
+        now - since >= @wait_at_most_s
+    end
   end
 
   defp busy?(env),

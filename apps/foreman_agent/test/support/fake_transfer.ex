@@ -8,6 +8,8 @@ defmodule ForemanAgent.Test.FakeTransfer do
   """
   @behaviour ForemanAgent.VM.Move.Transfer
 
+  alias ForemanAgent.Test.FakeMachine
+
   @table __MODULE__
 
   defp table do
@@ -25,6 +27,12 @@ defmodule ForemanAgent.Test.FakeTransfer do
   end
 
   def fail_next(message), do: :ets.insert(table(), {:fail_next, message})
+
+  @doc "The config a live move's source VMM sends, which the receiver is asked about."
+  def next_config(config), do: :ets.insert(table(), {:next_config, config})
+
+  @doc "The next live move loses the other box after the switch."
+  def fail_after_handover(message), do: :ets.insert(table(), {:fail_after_handover, message})
 
   @impl true
   def receive_move(_config, expect, _progress, timeout) do
@@ -44,15 +52,48 @@ defmodule ForemanAgent.Test.FakeTransfer do
     with {:ok, expect, waiter} <- expectation(plan.move_id, 40),
          :ok <- check_token(plan, expect),
          :ok <- check_fail(),
-         :ok <- copy(plan, expect, progress) do
+         :ok <- copy(plan, expect, progress),
+         :ok <- migrate(plan, expect) do
+      if plan.mode == "live", do: FakeMachine.arrive(Path.basename(expect.dir))
       send(waiter, {:fake_transfer, plan.move_id, :ok})
-      :ok
+      if plan.mode == "live", do: {:ok, %{"pause_ms" => 5, "final_sync_ms" => 1}}, else: :ok
     else
-      {:error, message} = error ->
-        with {:ok, _expect, waiter} <- expectation(plan.move_id, 0),
-             do: send(waiter, {:fake_transfer, plan.move_id, {:error, message}})
+      {:error, message, result} ->
+        notify(plan.move_id, message)
+        {:error, message, result}
 
+      {:error, message} = error ->
+        notify(plan.move_id, message)
         error
+    end
+  end
+
+  defp notify(move_id, message) do
+    with {:ok, _expect, waiter} <- expectation(move_id, 0),
+         do: send(waiter, {:fake_transfer, move_id, {:error, message}})
+  end
+
+  # A live move: the receiver is asked about the VM's config, and the
+  # switch can go wrong after the fact.
+  defp migrate(%{mode: "live"}, expect) do
+    config =
+      case :ets.take(table(), :next_config) do
+        [{:next_config, config}] -> config
+        [] -> %{}
+      end
+
+    case expect.on_config.(config) do
+      :ok -> after_handover()
+      {:error, reason} -> {:error, "destination: " <> reason}
+    end
+  end
+
+  defp migrate(_plan, _expect), do: :ok
+
+  defp after_handover do
+    case :ets.take(table(), :fail_after_handover) do
+      [{_, message}] -> {:error, message, %{"handover" => true}}
+      [] -> :ok
     end
   end
 

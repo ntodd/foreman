@@ -7,9 +7,9 @@
 # stands in for the tailnet (FOREMAN_MOVE_ADDRESS).
 #
 # Covers a suspended environment moving with its memory (its processes
-# carry on), Move back, a running environment moving cold (stopped,
-# moved, started), and a drain that moves an environment off a box and
-# brings it back when the drain ends. Prints how long each move took,
+# carry on), Move back, a running environment moving live (the same
+# guest boot, and how long it paused), and a drain that moves an
+# environment off a box and brings it back when the drain ends. Prints how long each move took,
 # and with GITHUB_STEP_SUMMARY set, adds the table to the job's summary.
 #
 #   E2E_VM_THROWAWAY=1 e2e/moves/run.sh
@@ -346,13 +346,24 @@ lv_click "/environments/$env_id" action '{"do":"start"}' >/dev/null || fail "cou
 wait_env "$slug" observed running 600
 echo "ok: back on box1, and it starts there"
 
-# -- running, cold -----------------------------------------------------------------
-say "a running environment moving cold stops, moves and starts again"
-# Its VM keeps the slot it booted with; to the other box it moves stopped.
+# -- running, live -----------------------------------------------------------------
+say "a running environment moves live, and keeps running"
+read -r boot_before _ <<EOF
+$(beat)
+EOF
 lv_click "/environments/$env_id" move "{\"box\":\"$box2_id\"}" >/dev/null || fail "couldn't move it running"
-wait_env "$slug" box box2 900
-wait_env "$slug" observed running 600
-echo "ok: running again on box2"
+wait_env "$slug" move moved 900
+wait_env "$slug" box box2 60
+[ "$(env_field "$slug" mode)" = live ] || fail "a running environment in one move group should move live"
+[ "$(env_field "$slug" observed)" = running ] || fail "it didn't arrive running"
+sleep 3
+read -r boot_after _ <<EOF
+$(beat)
+EOF
+[ "$boot_after" = "$boot_before" ] || fail "it booted again on box2 ($boot_before, then $boot_after)"
+pause=$(cp_eval "E2EMoves.bench(\"$slug\")" | sed -n 's/^BENCH //p' | tail -1 |
+  python3 -c 'import json, sys; print(json.load(sys.stdin)["result"]["out"].get("pause_ms"))')
+echo "ok: running on box2 on the same guest boot; paused ${pause} ms at the switch"
 
 # -- a drain ------------------------------------------------------------------------
 say "draining box1 moves it off; ending the drain brings it back"
@@ -379,13 +390,15 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo
     echo "Data disk: $size bytes allocated."
     echo
-    echo "| Mode | Why | Whole move | Transfer |"
-    echo "|---|---|---|---|"
+    echo "| Mode | Why | Whole move | Transfer | Paused at the switch | Final disk sync |"
+    echo "|---|---|---|---|---|---|"
     python3 -c 'import json, sys
+def s(ms):
+    return "" if ms is None else "{:.2f} s".format(ms / 1000)
 for line in sys.stdin:
     b = json.loads(line)
-    t = b.get("transfer_ms")
-    print("| {} | {} | {:.1f} s | {} |".format(b["mode"], b["reason"], b["total_ms"] / 1000, "" if t is None else "{:.1f} s".format(t / 1000)))' < "$work/bench.jsonl"
+    out = (b.get("result") or {}).get("out") or {}
+    print("| {} | {} | {} | {} | {} | {} |".format(b["mode"], b["reason"], s(b["total_ms"]), s(b.get("transfer_ms")), s(out.get("pause_ms")), s(out.get("final_sync_ms"))))' < "$work/bench.jsonl"
   } >> "$GITHUB_STEP_SUMMARY"
 fi
 

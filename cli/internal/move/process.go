@@ -152,6 +152,10 @@ func Send(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) error 
 		out.emit(failedEvent(cfg.MoveID, err.Error(), &handover))
 		return err
 	}
-	out.emit(Event{Event: "sent", MoveID: cfg.MoveID})
+	sent := Event{Event: "sent", MoveID: cfg.MoveID}
+	if cfg.Mode == "live" {
+		sent.PauseMS, sent.FinalSyncMS = &s.pauseMS, &s.finalSyncMS
+	}
+	out.emit(sent)
 	return nil
 }

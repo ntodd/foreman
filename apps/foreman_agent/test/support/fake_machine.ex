@@ -86,29 +86,33 @@ defmodule ForemanAgent.Test.FakeMachine do
         {:error, message}
 
       _ ->
-        paths = VM.paths(config, env_id)
-        guest_socket = Path.join(paths.dir, "g.sock")
-        handler = opts()[:handler] || fn _cmd, _log -> {:ok, %{}} end
-        queries = opts()[:queries] || %{}
-
-        {:ok, outbox} = Outbox.start_link(name: nil)
-        {:ok, ops} = Ops.start_link(name: nil, handler: handler, sink: &Outbox.push(outbox, &1))
-
-        session = [
-          ops: ops,
-          outbox: outbox,
-          queries: queries,
-          clock: fn _ -> :ok end,
-          configure: fn _ -> :ok end
-        ]
-
-        {:ok, server} = Server.start_link(name: nil, path: guest_socket, session: session)
-        {:ok, bridge} = VsockBridge.start_link(path: paths.vsock, target: guest_socket)
-
-        for pid <- [outbox, ops, server, bridge], do: Process.unlink(pid)
-        put(env_id, [bridge, server, ops, outbox])
-        :ok
+        boot_guest(env_id, config)
     end
+  end
+
+  defp boot_guest(env_id, config) do
+    paths = VM.paths(config, env_id)
+    guest_socket = Path.join(paths.dir, "g.sock")
+    handler = opts()[:handler] || fn _cmd, _log -> {:ok, %{}} end
+    queries = opts()[:queries] || %{}
+
+    {:ok, outbox} = Outbox.start_link(name: nil)
+    {:ok, ops} = Ops.start_link(name: nil, handler: handler, sink: &Outbox.push(outbox, &1))
+
+    session = [
+      ops: ops,
+      outbox: outbox,
+      queries: queries,
+      clock: fn _ -> :ok end,
+      configure: fn _ -> :ok end
+    ]
+
+    {:ok, server} = Server.start_link(name: nil, path: guest_socket, session: session)
+    {:ok, bridge} = VsockBridge.start_link(path: paths.vsock, target: guest_socket)
+
+    for pid <- [outbox, ops, server, bridge], do: Process.unlink(pid)
+    put(env_id, [bridge, server, ops, outbox])
+    :ok
   end
 
   @impl true
@@ -179,6 +183,23 @@ defmodule ForemanAgent.Test.FakeMachine do
 
       {_, []} ->
         {:error, "nothing to restore"}
+    end
+  end
+
+  # Nothing runs until the migration arrives (`arrive/2`).
+  @impl true
+  def receive(env_id, spec, config) do
+    report({:receive, spec}, env_id)
+    ensure_table()
+    :ets.insert(@table, {{:receiving, env_id}, config})
+    :ok
+  end
+
+  @doc "A live move's migration has arrived: the guest runs here now."
+  def arrive(env_id) do
+    case :ets.take(@table, {:receiving, env_id}) do
+      [{_, config}] -> boot_guest(env_id, config)
+      [] -> {:error, "nothing was waiting for it"}
     end
   end
 
