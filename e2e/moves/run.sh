@@ -315,8 +315,8 @@ lv_click "/environments/$env_id" action '{"do":"suspend"}' >/dev/null || fail "c
 wait_env "$slug" observed suspended 300
 size=$(data_size 1)
 lv_click "/environments/$env_id" move "{\"box\":\"$box2_id\"}" >/dev/null || fail "couldn't ask for the move"
-wait_env "$slug" move moved 900
-wait_env "$slug" box box2 60
+wait_env "$slug" box box2 900
+wait_env "$slug" move moved 60
 [ "$(env_field "$slug" observed)" = suspended ] || fail "it didn't arrive suspended"
 [ "$(env_field "$slug" mode)" = suspended ] || fail "it didn't move with its memory"
 box_in 1 test ! -e "/srv/foreman/vms/$env_id" || {
@@ -352,8 +352,9 @@ read -r boot_before _ <<EOF
 $(beat)
 EOF
 lv_click "/environments/$env_id" move "{\"box\":\"$box2_id\"}" >/dev/null || fail "couldn't move it running"
-wait_env "$slug" move moved 900
-wait_env "$slug" box box2 60
+# Its box changes when the move is done, in one transaction.
+wait_env "$slug" box box2 900
+wait_env "$slug" move moved 60
 [ "$(env_field "$slug" mode)" = live ] || fail "a running environment in one move group should move live"
 [ "$(env_field "$slug" observed)" = running ] || fail "it didn't arrive running"
 sleep 3
