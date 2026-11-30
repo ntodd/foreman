@@ -448,7 +448,7 @@ cmd_reserve() {
   systemctl is-active --quiet "foreman-vm-$1.service" && answer "error the environment's VM is running"
   prepare_pool
   mkdir -p "$STATE/nets" || answer "error cannot record addresses"
-  claim_index "$1" "$2"
+  claim_or_refuse "$1" "$2"
   answer "ok reserved fm-vm$2"
 }
 
