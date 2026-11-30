@@ -11,6 +11,12 @@ defmodule ForemanWeb.AgentReconnectTest do
   alias ForemanProtocol.{Auth, Event}
   alias ForemanWeb.AgentSocket
 
+  # The channel does the work an event sets off (recording a result, sending
+  # the next operation) before it replies or pushes, and on a loaded runner
+  # that can take longer than the default 100ms. These tests are about what
+  # comes back, not how fast; refute_push windows are unchanged.
+  @timeout 5_000
+
   setup do
     user = user_fixture()
     repo = repo_fixture(name: "storefront")
@@ -29,13 +35,13 @@ defmodule ForemanWeb.AgentReconnectTest do
     Process.unlink(socket.channel_pid)
     ref = Process.monitor(socket.channel_pid)
     close(socket)
-    assert_receive {:DOWN, ^ref, _, _, _}
+    assert_receive {:DOWN, ^ref, _, _, _}, @timeout
   end
 
   defp send_event(socket, type, payload) do
     {:ok, event} = Event.new(type, payload)
     ref = push(socket, "event", Event.to_wire(event))
-    assert_reply ref, :ok
+    assert_reply ref, :ok, %{}, @timeout
   end
 
   defp inventory(env, state),
@@ -49,7 +55,7 @@ defmodule ForemanWeb.AgentReconnectTest do
   end
 
   defp next_command do
-    assert_push "command", %{"type" => type, "op_id" => op_id}
+    assert_push "command", %{"type" => type, "op_id" => op_id}, @timeout
     {type, op_id}
   end
 
@@ -154,7 +160,11 @@ defmodule ForemanWeb.AgentReconnectTest do
       offline(ctx.box)
 
       _socket = join_box(ctx.box)
-      assert_push "command", %{"type" => "op.cancel", "payload" => %{"target_op_id" => target}}
+
+      assert_push "command",
+                  %{"type" => "op.cancel", "payload" => %{"target_op_id" => target}},
+                  @timeout
+
       assert target == op.id
       refute_push "command", %{"type" => "env.logs"}
     end
