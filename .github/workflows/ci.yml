@@ -504,7 +504,7 @@ jobs:
           cat "$RUNNER_TEMP/demo.log"
           exit 1
       - name: Box maintenance
-        run: BROWSER="$(command -v google-chrome)" OUT="$RUNNER_TEMP/screenshots" node e2e/maintenance.mjs
+        run: BROWSER="$(command -v google-chrome)" BROWSER_FLAGS=--no-sandbox OUT="$RUNNER_TEMP/screenshots" node e2e/maintenance.mjs
       - name: Demo log
         if: failure()
         run: tail -n 200 "$RUNNER_TEMP/demo.log"

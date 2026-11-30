@@ -13,18 +13,22 @@ export async function launch({ binary, profile, port = 9333, width = 1440, heigh
     `--window-size=${width},${height}`,
     "--no-first-run",
     "--no-default-browser-check",
+    // Extra flags, such as --no-sandbox where the OS won't let Chrome
+    // sandbox itself (Ubuntu 24.04 runners).
+    ...(process.env.BROWSER_FLAGS || "").split(" ").filter(Boolean),
     "about:blank",
   ], { stdio: "ignore" })
 
   let targets
-  for (let i = 0; i < 50; i++) {
+  for (let i = 0; i < 150; i++) {
     try {
       targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
       if (targets.some(t => t.type === "page")) break
     } catch (_e) {}
     await sleep(200)
   }
-  const page = targets.find(t => t.type === "page")
+  const page = targets?.find(t => t.type === "page")
+  if (!page) throw new Error(`${binary} didn't start a page to drive on port ${port}`)
   const ws = new WebSocket(page.webSocketDebuggerUrl)
   await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject })
 
