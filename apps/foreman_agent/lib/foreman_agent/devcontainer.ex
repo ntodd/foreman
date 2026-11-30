@@ -85,6 +85,10 @@ defmodule ForemanAgent.Devcontainer do
     * `:remove_existing` - whether to replace a container that exists
     * `:lockfile` - whether to keep `devcontainer-lock.json` next to the config
     * `:dotfiles` - `%{repository:, install_command:, target_path:}` or nil
+    * `:skip_post_create` - bring the container up without running its
+      lifecycle commands or dotfiles in it (`Lifecycle.run/2`), like the
+      devcontainer CLI's `--skip-post-create`; `initializeCommand` still
+      runs on the host. False unless given
     * `:env` - the environment docker runs with (and `${localEnv:...}` reads)
     * `:state_dir` - where its files go
     * `:timeout` - how long all of it may take, in milliseconds
@@ -126,6 +130,7 @@ defmodule ForemanAgent.Devcontainer do
                origins: Metadata.lifecycle_origins(entries),
                remote_workspace_folder: workspace_folder(state.config),
                dotfiles: params[:dotfiles],
+               skip_post_create: params[:skip_post_create] == true,
                env: state.env,
                deadline: state.deadline,
                timed_out: timed_out(state)

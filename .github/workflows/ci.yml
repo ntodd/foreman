@@ -332,6 +332,13 @@ jobs:
         run: |
           trap 'docker rm -f "$RUN" >/dev/null 2>&1; docker network rm "${RUN}_default" >/dev/null 2>&1 || true' EXIT
           sh e2e/crew-cache.sh firewall > "$RUNNER_TEMP/firewall-cache.yml"
+          # ECR Public sometimes answers "not found" for a tag it has.
+          for attempt in 1 2 3 4 5; do
+            docker compose -p "$RUN" -f e2e/firewall/compose.yml -f "$RUNNER_TEMP/firewall-cache.yml" \
+              pull -q firewall && break
+            [ "$attempt" = 5 ] && exit 1
+            sleep $((attempt * 5))
+          done
           docker compose -p "$RUN" -f e2e/firewall/compose.yml -f "$RUNNER_TEMP/firewall-cache.yml" \
             run --no-deps --name "$RUN" -d firewall >/dev/null
           docker cp e2e/firewall/test.sh "$RUN":/test.sh

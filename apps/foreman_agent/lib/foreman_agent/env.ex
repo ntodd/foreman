@@ -124,10 +124,19 @@ defmodule ForemanAgent.Env do
 
       with {:ok, prepared} <- prepare(paths, spec, p.compose_env, ctx),
            {:ok, rebuild} <- feature_rebuild(ctx, p.env_id, prepared, opts),
-           {:ok, result} <- devcontainer_up(paths, spec, prepared, p, ctx, rebuild: rebuild) do
+           {:ok, result} <-
+             devcontainer_up(paths, spec, prepared, p, ctx,
+               rebuild: rebuild,
+               skip_post_create: opts[:skip_post_create] == true
+             ) do
         save_spec(paths, spec, prepared, result)
         result = if opts[:node_id], do: put_node_id(result, spec, ctx), else: result
-        {:ok, put_connect_hooks(result, ctx)}
+
+        # A container whose lifecycle commands haven't run isn't one to
+        # offer connect actions from.
+        if opts[:skip_post_create] == true,
+          do: {:ok, result},
+          else: {:ok, put_connect_hooks(result, ctx)}
       end
     end
   end
@@ -584,35 +593,66 @@ defmodule ForemanAgent.Env do
   # credential helper: on the box it would read a .git/config anything in
   # the environment can rewrite.
   defp pull(p, ctx) do
-    with {:ok, spec, container} <- running_devcontainer(p, ctx) do
+    with {:ok, spec, container, started?} <- running_devcontainer(p, ctx) do
       ctx.log.("info", "Pulling #{p.branch}\n")
       git = &container_git(ctx, spec, container, &1, &2, &3)
 
       case fast_forward(git, p.branch) do
         :ok -> :ok
+        {:error, message} when started? -> finish_start(p, ctx, message)
         {:error, message} -> {:error, message, %{"pull_failed" => true}}
       end
     end
   end
 
+  # The devcontainer, and whether this pull started it. git only needs the
+  # container running, so a start here skips its lifecycle commands: the
+  # rebuild after the pull runs them all in a new container, and one left
+  # broken (a VM that died part way through updateContentCommand, say)
+  # would otherwise fail the operation before that rebuild could repair
+  # it. The rebuild also updates the feature, so this start doesn't.
+  #
+  # started? records what this pull did. A container left running by an
+  # earlier interrupted or failed pull may still have pending lifecycle
+  # commands.
   defp running_devcontainer(p, ctx) do
     with {:ok, spec} <- load_spec(ctx.config, p.env_id) do
-      case devcontainer_container(ctx, p.env_id, spec.devcontainer_service) do
+      case find_devcontainer(ctx, p.env_id, spec.devcontainer_service) do
         {:ok, container} ->
-          {:ok, spec, container}
+          {:ok, spec, container, false}
 
-        {:error, _} ->
+        :not_running ->
           ctx.log.("info", "Starting the environment to pull\n")
 
-          # The rebuild after the pull updates the feature; a refused pull
-          # leaves the container as it was.
-          with {:ok, _} <- start(p, ctx, feature_rebuild: false),
+          with {:ok, _} <- start(p, ctx, feature_rebuild: false, skip_post_create: true),
                {:ok, spec} <- load_spec(ctx.config, p.env_id),
                {:ok, container} <-
                  devcontainer_container(ctx, p.env_id, spec.devcontainer_service) do
-            {:ok, spec, container}
+            {:ok, spec, container, true}
           end
+
+        {:error, message} ->
+          {:error, message}
       end
+    end
+  end
+
+  # A refused pull leaves the environment running, so the one this pull
+  # started without its lifecycle commands gets them now, in the same
+  # container. If that fails too, the environment isn't running as it
+  # should be, and the operation says so rather than reporting a refusal.
+  defp finish_start(p, ctx, refusal) do
+    case start(p, ctx, feature_rebuild: false) do
+      {:ok, _} ->
+        {:error, refusal, %{"pull_failed" => true}}
+
+      {:error, message} ->
+        {:error,
+         "#{refusal}; setting the environment up after starting it to pull failed: #{message}"}
+
+      {:error, message, _} ->
+        {:error,
+         "#{refusal}; setting the environment up after starting it to pull failed: #{message}"}
     end
   end
 
@@ -1020,6 +1060,7 @@ defmodule ForemanAgent.Env do
         local_feature_roots: [Path.join(config_dir(spec.config_path), ".foreman")],
         id_labels: ["foreman.env_id=#{spec.env_id}"],
         remove_existing: opts[:rebuild] == true,
+        skip_post_create: opts[:skip_post_create] == true,
         lockfile: lockfile?(paths.clone, spec.config_path),
         dotfiles: Map.get(spec, :dotfiles),
         env: env,
@@ -1459,6 +1500,14 @@ defmodule ForemanAgent.Env do
   end
 
   defp devcontainer_container(ctx, env_id, service) do
+    case find_devcontainer(ctx, env_id, service) do
+      :not_running -> {:error, "the environment isn't running; start it to check its git status"}
+      found -> found
+    end
+  end
+
+  # The running devcontainer, told apart from not being able to ask.
+  defp find_devcontainer(ctx, env_id, service) do
     case ctx.docker.list_containers(["foreman.env_id=#{env_id}"]) do
       {:ok, containers} ->
         case Enum.find(
@@ -1467,7 +1516,7 @@ defmodule ForemanAgent.Env do
                    &1["State"] == "running")
              ) do
           %{"Id" => id} -> {:ok, id}
-          nil -> {:error, "the environment isn't running; start it to check its git status"}
+          nil -> :not_running
         end
 
       {:error, reason} ->

@@ -18,7 +18,14 @@ runs:
       env:
         POSTGRES_DB: ${{ inputs.postgres }}
       run: |
-        id=$(docker run -d -e POSTGRES_DB -e POSTGRES_PASSWORD=postgres public.ecr.aws/docker/library/postgres:18)
+        image=public.ecr.aws/docker/library/postgres:18
+        # ECR Public sometimes answers "not found" for a tag it has.
+        for attempt in 1 2 3 4 5; do
+          docker pull -q "$image" && break
+          [ "$attempt" = 5 ] && exit 1
+          sleep $((attempt * 5))
+        done
+        id=$(docker run -d -e POSTGRES_DB -e POSTGRES_PASSWORD=postgres "$image")
         echo "POSTGRES=$id" >> "$GITHUB_ENV"
         for _ in {1..60}; do
           docker exec "$id" pg_isready -h 127.0.0.1 -U postgres && exit 0

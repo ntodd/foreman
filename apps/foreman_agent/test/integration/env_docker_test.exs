@@ -403,10 +403,21 @@ defmodule ForemanAgent.Integration.EnvDockerTest do
 
     pull = Map.put(create_payload(@env1, @slug1, base_url), :pull, true)
 
+    # Stopped first: the pull starts it without its lifecycle commands, and
+    # the refusal then runs them, once, in that same container.
+    start_hooks = fn ->
+      {out, 0} = exec(new_app, ["wc", "-l", "/tmp/poststart.log"])
+      out |> String.split() |> hd() |> String.to_integer()
+    end
+
+    started_before = start_hooks.()
+    assert {:ok, _} = Env.run("env.stop", %{env_id: @env1, slug: @slug1}, ctx)
+
     assert {:error, "1 changed file in the workspace; commit or stash it first",
             %{"pull_failed" => true}} = Env.run("env.rebuild", pull, ctx)
 
     assert containers(@env1)["app"]["Id"] == new_app, "a refused pull leaves it running"
+    assert start_hooks.() == started_before + 1
 
     {_, 0} = exec(new_app, container_git ++ ["checkout", "README.md"])
 
