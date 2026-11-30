@@ -473,7 +473,7 @@ cmd_receive() {
   ch=$(ch_binary) || answer "error the agent release has no cloud-hypervisor"
   prepare_pool
   mkdir -p "$STATE/nets" || answer "error cannot record addresses"
-  claim_index "$id" "$slot"
+  claim_or_refuse "$id" "$slot"
   net_up "$slot"
   rm -f "$vm/api.sock"
   run_unit "$id" "$cpus" "$memory" "$vm" "$ch" --api-socket "path=$vm/api.sock" ||
