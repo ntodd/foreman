@@ -129,21 +129,35 @@ net_index() {
   return 1
 }
 
-# Takes index $2 for environment $1: its own already, or free (not
-# another VM's, nor quarantined). A VM that had another index gives it
-# up, as release does: its flows cleared, or the old index quarantined.
+# Takes index $2 for environment $1: its own already, or free. Returns 3
+# when it's another VM's, and 4 when it's quarantined and its flows still
+# can't be cleared (no conntrack here): the caller says what to do then.
+# A VM that had another index gives it up, as release does.
 claim_index() { # env_id, index
   if [ -f "$STATE/nets/$2" ]; then
     [ "$(cat "$STATE/nets/$2")" = "$1" ] && return 0
-    answer "error address slot $2 is another environment's"
+    return 3
   fi
-  [ ! -e "$RETIRED/$2" ] || answer "error address slot $2 is still being cleared; try again after a reboot"
-  if [ "$legacy" = 1 ] && ! clear_flows "$POOL.$(($2 / 64)).$((4 * ($2 % 64) + 2))"; then
+  address=$POOL.$(($2 / 64)).$((4 * ($2 % 64) + 2))
+  if [ -e "$RETIRED/$2" ]; then
+    clear_flows "$address" || return 4
+    rm -f "$RETIRED/$2"
+  fi
+  if [ "$legacy" = 1 ] && ! clear_flows "$address"; then
     answer "error the existing address pool needs conntrack verification or a host reboot before reuse"
   fi
   if old=$(existing_index "$1"); then give_back "$old"; fi
-  (set -C && printf '%s\n' "$1" > "$STATE/nets/$2") 2>/dev/null ||
-    answer "error address slot $2 is another environment's"
+  (set -C && printf '%s\n' "$1" > "$STATE/nets/$2") 2>/dev/null || return 3
+}
+
+# claim_index, or the answer that says why it can't.
+claim_or_refuse() { # env_id, index
+  claim_index "$1" "$2"
+  case $? in
+    0) ;;
+    3) answer "error address slot $2 is another environment's" ;;
+    *) answer "error address slot $2 is still being cleared; try again after a reboot" ;;
+  esac
 }
 
 # Gives index $1 back: its tap removed, its address's flows cleared (or
@@ -350,9 +364,11 @@ cmd_start() { # env_id cpus memory_mb guest_sha256 agent_version [slot]
   systemctl is-active --quiet "foreman-vm-$id.service" && answer "ok running"
   ch=$(ch_binary) || answer "error the agent release has no cloud-hypervisor"
   prepare_pool
-  if [ -n "$slot" ]; then
-    mkdir -p "$STATE/nets" || answer "error cannot record addresses"
-    claim_index "$id" "$slot"
+  # The slot it's given, when it can have it; otherwise (another VM's on
+  # this box, or still quarantined) one it picks, as before slots: the VM
+  # runs either way, and a move checks the tap it's on.
+  mkdir -p "$STATE/nets" || answer "error cannot record addresses"
+  if [ -n "$slot" ] && claim_index "$id" "$slot"; then
     n=$slot
   else
     n=$(net_index "$id") || {
