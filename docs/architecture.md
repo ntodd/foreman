@@ -209,7 +209,7 @@ As a result, environments don't come back after a reboot until the control plane
 
 ### Create flow
 
-1. The control plane picks the box, then resolves the slug, secrets, GitHub token and Tailscale auth key. It won't place an environment on a box that can't run VMs.
+1. The control plane picks the box (see [Box preference](#box-preference)), then resolves the slug, secrets, GitHub token and Tailscale auth key. It won't place an environment on a box that can't run VMs.
 2. The box's agent keeps the secrets on its tmpfs, makes the VM's disks (downloading the guest image the first time; the data disk is a copy of the box's prebuild of the repo's branch when it has one, see [Prebuilds](#prebuilds)), asks the root helper to start the VM, waits for the guest agent's hello, and writes the secrets into the VM. It then relays `env.create` to the guest agent, which does the rest inside the VM.
 3. The guest agent writes the secrets directory and clones the repo. It uses a credential helper that reads the token file, so the token never appears in the URL or `.git/config`.
 4. It reads `.devcontainer/devcontainer.json` (JSONC) and writes two files to its own directory:
@@ -580,6 +580,14 @@ Set per box:
 | `allow` (default) | Shows the contention badge |
 | `warn` | Asks for confirmation first |
 | `refuse` | Blocks placement |
+
+### Box preference
+
+The new environment form asks for a box preference: a box, or **Auto**. An environment remembers the box it prefers (`preferred_box_id`, nil for Auto) apart from the box it's on (`box_id`).
+
+Auto (`Foreman.Placement`) looks at the boxes the person can use and leaves out the ones that are offline, can't run environment VMs, or whose policy refuses the environment. Of the rest, boxes it fits on without passing a threshold come first, then a ready prebuild of the repo's branch, then the most memory left once it's there (counting what's provisioned), then the person's own box over one shared with them, then bare metal over nested, then the name. The form says which box Auto picks and why.
+
+When the preferred box can't take the environment, it goes on Auto's pick of the others and shows as away from the box it prefers, with `return_home` set. A preferred box that's only offline, with no other box that can take it, gets the environment anyway, and the create waits for the box as it always has. The public API's `box_id` is a preference the same way; without one, the environment prefers no box.
 
 ## Isolation and security model
 

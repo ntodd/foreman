@@ -349,6 +349,9 @@ defmodule Demo.Agent do
       "env.start" ->
         later(fn -> result(box_id, cmd, %{"resumed" => true}) end)
 
+      "env.create" ->
+        later(fn -> result(box_id, cmd, %{"services" => ["app"], "devcontainer_service" => "app"}) end)
+
       type when type in ["env.stop", "env.secrets.write"] ->
         later(fn -> result(box_id, cmd, %{}) end)
 

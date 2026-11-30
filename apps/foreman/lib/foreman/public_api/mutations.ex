@@ -196,10 +196,13 @@ defmodule Foreman.PublicAPI.Mutations do
 
     expiry = input["expiry"]
 
+    # A box named in the request is the one it prefers; without one it
+    # was placed automatically, and prefers none.
     attrs = %{
       api_grant_id: actor.grant_id,
       expiry_at: expiry && deadline(expiry),
-      expiry_action: expiry && expiry["action"]
+      expiry_action: expiry && expiry["action"],
+      preferred_box_id: input["box_id"]
     }
 
     case Environments.insert_environment(actor.user, repo, box, branch, attrs, names) do
