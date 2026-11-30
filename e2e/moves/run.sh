@@ -64,7 +64,7 @@ logs() {
     echo "== box$n agent" >&2
     # Without the stack traces, which fill it.
     docker exec "$project-box$n" journalctl --no-pager -n 1500 -u foreman-agent 2>&1 |
-      grep -Ev ' {4}\(|Got value:|^.{0,60}: {4}#Function|Last message:|State: %' | tail -n 150 >&2 || true
+      grep -Ev ' {4}\(|Got value:|#Function<|Last message:|State: %' | tail -n 150 >&2 || true
     echo "== box$n VM units" >&2
     docker exec "$project-box$n" sh -c 'ls -la /srv/foreman/vms/ 2>&1
       journalctl --no-pager -n 80 -u "foreman-vm-*"' >&2 2>&1 || true
@@ -246,9 +246,11 @@ for token in $tokens; do
     "$box_image" >/dev/null
   wait_for "box$n's systemd is up" 120 docker exec "$name" sh -c 'systemctl is-system-running --wait | grep -Eq "running|degraded"'
   # The box's Docker isn't needed, and Landlock's LSM list is read from
-  # securityfs, which a container doesn't get by itself.
+  # securityfs, which a container doesn't get by itself. A VM's unit runs
+  # in the kvm group, which udev makes on a real box.
   docker exec "$name" sh -c 'systemctl disable --now docker.service docker.socket containerd.service >/dev/null 2>&1 || true
     mountpoint -q /sys/kernel/security || mount -t securityfs securityfs /sys/kernel/security
+    getent group kvm >/dev/null || groupadd --system kvm
     mkdir -p /etc/systemd/system/foreman-agent.service.d'
   printf '[Service]\nEnvironment=FOREMAN_ALLOWED_GIT_HOSTS=%s FOREMAN_INSECURE_GIT_HOSTS=%s FOREMAN_GUEST_URL=file:///var/lib/foreman-e2e/guest.tar FOREMAN_GUEST_SHA256=%s FOREMAN_VM_CPUS=2 FOREMAN_VM_MEMORY_MB=2048 FOREMAN_VM_DISK_GB=10 FOREMAN_MOVE_ADDRESS=%s\n' \
     "$git_ip" "$git_ip" "$guest_sha" "$ip" | docker exec -i "$name" tee /etc/systemd/system/foreman-agent.service.d/e2e.conf >/dev/null
