@@ -24,6 +24,16 @@ COPY cli/internal/ghattach internal/ghattach
 COPY cli/cmd/foreman-gh-attach cmd/foreman-gh-attach
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /foreman-gh-attach ./cmd/foreman-gh-attach
 
+# What carries an environment's VM between boxes (cli/cmd/foreman-move):
+# a static binary the agent runs, in the release's priv/tools/vm.
+FROM ${GO_IMAGE} AS foreman-move
+WORKDIR /src/cli
+COPY cli/go.mod cli/go.sum ./
+RUN go mod download
+COPY cli/internal/move internal/move
+COPY cli/cmd/foreman-move cmd/foreman-move
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /foreman-move ./cmd/foreman-move
+
 FROM ${ELIXIR_IMAGE} AS agent
 ARG FOREMAN_AGENT_VERSION=0.1.0
 ARG FOREMAN_RELEASE_PUBLIC_KEY=
@@ -39,6 +49,7 @@ RUN mix local.hex --force && mix local.rebar --force
 # What the release carries besides its own code (see rel/tools/bundle.sh).
 COPY apps/foreman_agent/rel/tools /tools-src
 RUN /tools-src/bundle.sh /tools
+COPY --from=foreman-move /foreman-move /tools/vm/foreman-move
 ENV FOREMAN_AGENT_TOOLS=/tools
 WORKDIR /src
 COPY apps/foreman_protocol apps/foreman_protocol

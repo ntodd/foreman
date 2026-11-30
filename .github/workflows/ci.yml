@@ -274,7 +274,7 @@ jobs:
           node-version: "22"
       - name: ShellCheck
         run: shellcheck -s sh guest/build.sh guest/rootfs/usr/local/lib/foreman-guest/* e2e/guest/run.sh e2e/vmctl/test.sh apps/foreman_agent/priv/vm/guest-forward apps/foreman_agent/priv/vm/vmctl features/src/foreman/install.sh features/src/foreman/scripts/* apps/foreman/priv/agent/install.sh apps/foreman/priv/agent/vm.sh apps/foreman/priv/flatcar/*.sh apps/foreman_agent/rel/tools/bundle.sh scripts/publish-agent-release.sh e2e/*.sh e2e/firewall/test.sh e2e/linux/run.sh e2e/flatcar/run.sh e2e/linux/bin/gh docker/foreman-update e2e/updater/run.sh e2e/vm/fake-reboot
-      - run: shellcheck -a -x -s sh e2e/vm/run.sh
+      - run: shellcheck -a -x -s sh e2e/vm/run.sh e2e/moves/run.sh
       - name: Test installer file ownership
         run: sudo sh e2e/flatcar/installer-files-test.sh
       - name: Test the VM helper
@@ -587,6 +587,51 @@ jobs:
         run: |
           if [ "$SCENARIO" = lifecycle ]; then export FOREMAN_CLI="$RUNNER_TEMP/foreman"; fi
           E2E_GUEST_TAR="$RUNNER_TEMP/guest/foreman-guest-linux-amd64.tar" e2e/vm/run.sh "$SCENARIO"
+
+  # Environments moving between two boxes: each box a privileged
+  # container booting systemd with the runner's KVM (e2e/moves/run.sh).
+  # Also times the moves, into the job's summary.
+  e2e-moves:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          otp-version: ${{ env.OTP_VERSION }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            apps/foreman_agent/deps
+            apps/foreman_agent/_build
+          key: agent-dev-${{ runner.arch }}-${{ env.ELIXIR_VERSION }}-${{ env.OTP_VERSION }}-${{ hashFiles('apps/foreman_agent/mix.lock') }}
+      - name: Compile the agent
+        working-directory: apps/foreman_agent
+        run: mix deps.get && mix compile
+      - name: Give the runner KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo apt-get install -y -qq zstd >/dev/null
+      - name: Restore the guest image
+        id: guest-image
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/guest
+          key: guest-image-${{ runner.arch }}-${{ hashFiles('guest/**') }}
+      - name: Build the guest image
+        if: steps.guest-image.outputs.cache-hit != 'true'
+        run: guest/build.sh "$RUNNER_TEMP/guest"
+      - name: Move environments between two boxes
+        env:
+          E2E_VM_THROWAWAY: '1'
+        run: E2E_GUEST_TAR="$RUNNER_TEMP/guest/foreman-guest-linux-amd64.tar" e2e/moves/run.sh
 
   # Keep the existing required check and require success from both runners.
   e2e-vm:

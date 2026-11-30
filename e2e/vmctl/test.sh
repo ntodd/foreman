@@ -358,5 +358,12 @@ mkdir -p "$work/srv/vms/$env3/snapshot"
 sed -i.bak "/foreman-vm-$env3/d" "$work/units"
 expect "a restore keeps its slot, whatever it's asked" "restore $env3 1 1024" "ok restored fm-vm301 10.250.4.182"
 
+# A VM that arrived from another box, suspended, gets its slot held.
+env5=3e4f5a6b-7c8d-4e9f-a0b1-c2d3e4f5a6b7
+expect "holds a slot for a VM that moved here" "reserve $env5 400" "ok reserved fm-vm400"
+expect "says the slot's tap" "tap $env5" "ok fm-vm400"
+expect "refuses another's slot" "reserve $env5 300" "error address slot 300 is another environment's"
+expect "refuses a reservation without a slot" "reserve $env5" "error reserve takes ENV_ID SLOT"
+
 [ "$failures" -eq 0 ] || { echo "$failures check(s) failed" >&2; exit 1; }
 echo "all checks passed"
