@@ -318,6 +318,25 @@ The feature goes into the image, and the CLI builds the image only when it creat
   2. The box's agent has the root helper stop the VM and remove its tap, then deletes the VM's directory (its disks, and with them the containers, volumes and clone) and the box's copy of the secrets.
   3. The control plane deletes the Tailscale device the environment joined as through the API.
 
+### Moving between boxes
+
+An environment can move to another box (`Foreman.Moves`): someone picks **Move to…** on its page, a drain moves it, or Foreman takes it back to the box it prefers. The control plane sends `env.move_in` to the box it goes to and `env.move_out` to the box it's on, each with the move's id and a secret token of its own. Both are the environment's operations, so nothing else is sent to it until they've answered, and they're sent again to a box that reconnects. The two agents connect directly over the tailnet: the box it goes to listens on its move address (`foreman-move serve`), the box it's on connects and sends (`foreman-move send`), and each proves it has the token before anything else goes across. Once both have answered, the environment's `box_id` changes in one transaction and the box it left is told to delete its copy (`env.move_done`, `moved`). If either fails, it stays where it was, and both are told (`aborted`): the box it was going to deletes what it got.
+
+How it moves depends on its state:
+
+| State | Move | What goes across |
+|---|---|---|
+| Stopped | cold | Its data disk and record. The root disk is made again from the new box's guest image. |
+| Suspended, same move group | suspended | Its data and root disks (the root disk as what differs from the guest image) and its snapshot. The new box holds its address slot, so it resumes on the same tap. |
+| Suspended, another box | cold | Its disks; the saved memory stays behind, so it arrives stopped. |
+| Running | cold, stopped first | It stops, moves, and starts again on the new box. |
+
+A move with its memory needs the environment's address slot free on the new box. A box frees the slot of a VM that leaves once `conntrack` has cleared that address's connections; a box without `conntrack` holds it until it reboots, and a move with memory onto that box fails until then.
+
+A move someone asks for leaves the box it prefers as it was, unless they tick **Make it the box it prefers**: until someone clicks **Move back**, it shows as away. A move Foreman makes by itself marks it to go back on its own (`return_home`).
+
+**Draining** a box (an admin, from its page) cordons it and moves its environments to the boxes that suit them best, two at a time (`Foreman.Placement` for a move puts boxes in the same move group first). An environment no box can take stays, and the page says why. Once nothing is left, it's safe to reboot. **End the drain** lets the box take environments again, and the ones the drain moved come back by themselves. Environments marked to go back return once their box can have them (online, not cordoned or draining, with room): a stopped or suspended one straight away, two at a time onto each box, checked when a box rejoins, is uncordoned or undrained, and every five minutes.
+
 ## Networking
 
 ### An environment VM's network

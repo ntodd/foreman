@@ -13,6 +13,8 @@ defmodule Foreman.Placement do
   2. the most memory left once it's on there, counting what's already
      provisioned;
   3. the person's own box before one shared with them;
+     (for a move, `moves_from:`, a box it can move to with its memory
+     comes before all of these but fit);
   4. a box on bare metal before a nested one, which is slower;
   5. the box's name, so the choice doesn't change from one look to the
      next.
@@ -33,10 +35,12 @@ defmodule Foreman.Placement do
   def rank(user, repo, limits, branch, opts \\ []) do
     except = Keyword.get(opts, :except, [])
 
+    from = opts[:moves_from]
+
     opts
     |> candidates(user)
     |> Enum.reject(&(&1.id in except))
-    |> Enum.map(&assess(&1, user, repo, limits, branch))
+    |> Enum.map(&assess(&1, user, repo, limits, branch, from))
     |> Enum.sort_by(fn {box, verdict, info} -> sort_key(box, verdict, info) end)
   end
 
@@ -75,12 +79,15 @@ defmodule Foreman.Placement do
 
   @doc "Whether `box` can take a new environment of `repo` right now: `:ok` or `{:no, reason}`."
   def can_take(%Box{} = box, repo, limits) do
-    {_box, verdict, _info} = assess(box, nil, repo, limits, nil)
+    {_box, verdict, _info} = assess(box, nil, repo, limits, nil, nil)
     verdict
   end
 
-  defp assess(box, user, repo, limits, branch) do
-    envs = Environments.live_for_box(box.id)
+  # `from`: the box an environment is moving from (`moves_from:`), which
+  # leaves out boxes that take no moves and puts boxes it can move to with
+  # its memory first. What's moving onto a box counts as on it.
+  defp assess(box, user, repo, limits, branch, from) do
+    envs = Environments.live_for_box(box.id) ++ incoming(box.id)
     placement = Capacity.check_placement(box, envs, repo, limits)
     room = Capacity.room_after(box, envs, repo, limits)
 
@@ -90,11 +97,19 @@ defmodule Foreman.Placement do
       prebuild: branch != nil and Prebuilds.ready(repo, box.id, branch) != nil,
       own: user != nil and box.owner_user_id == user.id,
       nested: match?(%{"nested" => true}, box.vm),
-      branch: branch
+      branch: branch,
+      memory: from != nil and Boxes.move_kind(from, box) == :live
     }
 
-    {box, verdict(box, placement), info}
+    verdict =
+      if from != nil and Boxes.move_kind(from, box) == nil,
+        do: {:no, "takes no moves"},
+        else: verdict(box, placement)
+
+    {box, verdict, info}
   end
+
+  defp incoming(box_id), do: Enum.map(Foreman.Moves.incoming(box_id), & &1.environment)
 
   defp verdict(box, placement) do
     cond do
@@ -111,11 +126,12 @@ defmodule Foreman.Placement do
   defp vm_reason({:vm, reason}), do: "can't run environments (#{reason})"
 
   defp sort_key(box, :ok, info) do
-    {0, fit(info.placement), if(info.prebuild, do: 0, else: 1), -info.memory_left_mb,
-     if(info.own, do: 0, else: 1), if(info.nested, do: 1, else: 0), box.name}
+    {0, fit(info.placement), if(info.memory, do: 0, else: 1), if(info.prebuild, do: 0, else: 1),
+     -info.memory_left_mb, if(info.own, do: 0, else: 1), if(info.nested, do: 1, else: 0),
+     box.name}
   end
 
-  defp sort_key(box, {:no, _}, _info), do: {1, 0, 0, 0, 0, 0, box.name}
+  defp sort_key(box, {:no, _}, _info), do: {1, 0, 0, 0, 0, 0, 0, box.name}
 
   # Fits under the box's thresholds, past them but allowed, past them and
   # needing a confirmation.

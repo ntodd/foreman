@@ -9,7 +9,7 @@ defmodule ForemanWeb.EnvironmentLive.Show do
 
   import ForemanWeb.ForemanComponents
 
-  alias Foreman.{Boxes, Capacity, Environments, Operations, Ports}
+  alias Foreman.{Boxes, Capacity, Environments, Moves, Operations, Placement, Ports}
   alias ForemanWeb.EnvironmentConnection
 
   alias Foreman.Environments.Environment
@@ -39,6 +39,7 @@ defmodule ForemanWeb.EnvironmentLive.Show do
      |> assign(:loaded_state, nil)
      |> assign(:limits_form, nil)
      |> assign(:limits_warning, nil)
+     |> assign(:move_dialog, nil)
      |> load()
      |> check_branch()}
   end
@@ -54,6 +55,7 @@ defmodule ForemanWeb.EnvironmentLive.Show do
 
     socket
     |> assign(:env, env)
+    |> assign(:move, active_move(env))
     |> assign(:loaded_state, env.observed_state)
     |> assign(:ops, ops)
     # A check that's holding up a Stop has to be cancellable too.
@@ -147,6 +149,50 @@ defmodule ForemanWeb.EnvironmentLive.Show do
   defp run_action("logs", scope, env, _), do: Environments.logs(scope, env)
   defp run_action(_, _scope, _env, _), do: {:error, "That isn't something an environment can do."}
 
+  defp active_move(env) do
+    case Moves.active(env.id) do
+      nil -> nil
+      move -> Foreman.Repo.preload(move, :to_box)
+    end
+  end
+
+  defp move_error(:unauthorized), do: "You can't move that environment."
+  defp move_error(message) when is_binary(message), do: message
+
+  # The boxes it could move to, each with how it would move or why it can't.
+  defp move_options(env) do
+    limits = %{cpu_limit: env.cpu_limit, memory_limit_mb: env.memory_limit_mb}
+
+    env.user
+    |> Placement.rank(env.repo, limits, env.branch,
+      for: :move,
+      except: [env.box_id],
+      moves_from: env.box
+    )
+    |> Enum.map(fn {box, verdict, _info} -> {box, move_how(env, box, verdict)} end)
+  end
+
+  defp move_how(_env, _box, {:no, why}), do: {:no, "Can't: it #{why}."}
+
+  defp move_how(env, box, :ok) do
+    case {env.observed_state, Boxes.move_kind(env.box, box)} do
+      {"stopped", _} ->
+        {:ok, "Moves its disks."}
+
+      {"suspended", :live} ->
+        {:ok, "Keeps its saved memory."}
+
+      {"suspended", _} ->
+        {:ok, "Leaves its saved memory behind, so it arrives stopped."}
+
+      {state, _} when state in ["running", "partial"] ->
+        {:ok, "Stops, moves, then starts again there."}
+
+      {state, _} ->
+        {:no, "Can't now: it's #{state}. It has to be running, stopped or suspended."}
+    end
+  end
+
   @impl true
   def handle_event("dismiss_start", _, socket),
     do: {:noreply, assign(socket, :start_warning, nil)}
@@ -158,6 +204,52 @@ defmodule ForemanWeb.EnvironmentLive.Show do
     do: perform_action(socket, socket.assigns.start_warning.action, true)
 
   def handle_event("action", %{"do" => action}, socket), do: perform_action(socket, action, false)
+
+  def handle_event("move_dialog", _params, socket),
+    do:
+      {:noreply,
+       assign(socket, :move_dialog, %{options: move_options(socket.assigns.env), prefer: false})}
+
+  def handle_event("close_move", _params, socket),
+    do: {:noreply, assign(socket, :move_dialog, nil)}
+
+  def handle_event("move_prefer", params, socket) do
+    prefer = get_in(params, ["move", "prefer"]) == "true"
+    {:noreply, update(socket, :move_dialog, &(&1 && %{&1 | prefer: prefer}))}
+  end
+
+  def handle_event("move", %{"box" => box_id}, socket) do
+    %{env: env, current_scope: scope, move_dialog: dialog} = socket.assigns
+    box = Boxes.get_box!(box_id)
+    prefer = (dialog || %{})[:prefer] || false
+
+    case Moves.start(scope, env, box, prefer: prefer) do
+      {:ok, _move} ->
+        {:noreply,
+         socket
+         |> assign(:move_dialog, nil)
+         |> put_flash(:info, "Moving #{env.slug} to #{box.name}.")
+         |> load()}
+
+      {:error, reason} ->
+        {:noreply, socket |> assign(:move_dialog, nil) |> put_flash(:error, move_error(reason))}
+    end
+  end
+
+  def handle_event("move_back", _params, socket) do
+    %{env: env, current_scope: scope} = socket.assigns
+
+    case Moves.move_back(scope, env) do
+      {:ok, _move} ->
+        {:noreply,
+         socket
+         |> put_flash(:info, "Moving #{env.slug} back to #{env.preferred_box.name}.")
+         |> load()}
+
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, move_error(reason))}
+    end
+  end
 
   def handle_event("later", _params, socket), do: {:noreply, assign(socket, :later, true)}
 
@@ -525,6 +617,15 @@ defmodule ForemanWeb.EnvironmentLive.Show do
             <.badge :if={Environment.away?(@env)} id="away" size="sm" color="amber">
               Away from {@env.preferred_box.name}
             </.badge>
+            <button
+              :if={Environment.away?(@env) and is_nil(@move)}
+              id="move-back"
+              type="button"
+              phx-click="move_back"
+              class="text-xs font-medium text-accent hover:underline"
+            >
+              Move back
+            </button>
             <.badge :if={not @online} size="sm">Box offline</.badge>
           </span>
         </:subtitle>
@@ -624,6 +725,14 @@ defmodule ForemanWeb.EnvironmentLive.Show do
                 <.pull_note sync={@sync} />
               </:note>
             </.dropdown_item>
+            <.dropdown_item
+              :if={is_nil(@move)}
+              title="Move to…"
+              icon="hero-arrows-right-left-mini"
+              phx-click={JS.push("move_dialog") |> hide_dropdown("env-actions")}
+            >
+              Moves it to another box. Where it can, it keeps its saved memory.
+            </.dropdown_item>
             <.dropdown_separator />
             <.dropdown_item
               title="Destroy"
@@ -661,6 +770,64 @@ defmodule ForemanWeb.EnvironmentLive.Show do
           under Resources.
         </p>
       </.callout>
+
+      <.callout :if={@move} kind="info" id="env-moving">
+        <p class="font-medium">Moving to {@move.to_box.name}</p>
+        <p class="mt-0.5">
+          {if @move.state == "stopping",
+            do: "Stopping it first. Once it's stopped, it moves, and starts again there.",
+            else:
+              "Sending it from #{@env.box.name}. Anything you ask of it meanwhile waits for the move."}
+        </p>
+      </.callout>
+
+      <.modal :if={@move_dialog} id="move-modal" show on_cancel={JS.push("close_move")}>
+        <h2 id="move-modal-title" class="text-lg font-semibold text-ink">Move {@env.slug}</h2>
+        <p class="mt-1 text-sm text-ink-2">
+          It's on {@env.box.name}. Pick the box it goes to.
+        </p>
+        <form id="move-form" phx-change="move_prefer" class="mt-4">
+          <label class="flex items-center gap-2 text-sm text-ink">
+            <input type="hidden" name="move[prefer]" value="false" />
+            <input
+              type="checkbox"
+              class="checkbox"
+              name="move[prefer]"
+              value="true"
+              checked={@move_dialog.prefer}
+            /> Make it the box it prefers
+          </label>
+          <p class="mt-1 text-xs text-ink-3">
+            Otherwise it shows as away from {(@env.preferred_box && @env.preferred_box.name) ||
+              "its box"} until someone moves it back.
+          </p>
+        </form>
+        <ul class="mt-4 divide-y divide-line rounded-xl ring-1 ring-line">
+          <li
+            :for={{box, how} <- @move_dialog.options}
+            data-box={box.name}
+            class="flex items-center justify-between gap-3 px-4 py-3"
+          >
+            <div class="min-w-0">
+              <p class="font-medium text-ink">{box.name}</p>
+              <p class={["text-xs", if(elem(how, 0) == :ok, do: "text-ink-2", else: "text-ink-3")]}>
+                {elem(how, 1)}
+              </p>
+            </div>
+            <.button
+              :if={elem(how, 0) == :ok}
+              size="sm"
+              phx-click="move"
+              phx-value-box={box.id}
+            >
+              Move here
+            </.button>
+          </li>
+        </ul>
+        <p :if={@move_dialog.options == []} class="mt-4 text-sm text-ink-3">
+          There's no other box it could go to.
+        </p>
+      </.modal>
 
       <.callout
         :if={

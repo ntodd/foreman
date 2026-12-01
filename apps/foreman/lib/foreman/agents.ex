@@ -219,6 +219,7 @@ defmodule Foreman.Agents do
             LifecycleState.result(box_id, op, env)
             Environments.after_result(op, env)
             Boxes.Reboots.restart_failed(op)
+            Foreman.Moves.box_result(op)
 
           :already ->
             :ok
@@ -365,6 +366,8 @@ defmodule Foreman.Agents do
         do: Environments.Server.kick(env_id)
 
     Boxes.Reboots.step(box.id)
+    Foreman.Moves.catch_up(box.id)
+    Foreman.Moves.return_home(box.id)
     Foreman.Agents.Releases.maybe_update(box)
     :ok
   end

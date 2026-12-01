@@ -11,8 +11,11 @@ environment runs in a VM of its own on the desktop.
   them yet.
 - Docker Engine with the Compose plugin, v2.30 or newer, for the control
   plane. The box itself doesn't use Docker.
-- nftables, iproute2, e2fsprogs and util-linux (`apt install nftables
-  iproute2 e2fsprogs util-linux`; most are there already)
+- nftables, iproute2, e2fsprogs, util-linux and conntrack (`apt install
+  nftables iproute2 e2fsprogs util-linux conntrack`; most are there
+  already). Without conntrack, the address of a VM that leaves the box
+  stays taken until the box reboots, and an environment can't move back
+  to it with its memory until then.
 - systemd
 - Tailscale, logged in to your tailnet
 - Room in `/srv/foreman` for environments' disks: each one's data disk

@@ -178,6 +178,31 @@ whenever that changes, and the box's page says so when it isn't, or when its rul
 ones the agent ships with.
 Still keep a box's tags to what's needed.
 
+### Moving environments between boxes
+
+Environments move from one box to another over the tailnet: the box an
+environment goes to listens on its tailnet address, port 7311
+(`FOREMAN_MOVE_PORT`), and the box it's on connects there. Give your
+boxes a tag of their own (Flatcar boxes Foreman sets up join as
+`tag:foreman-box`) and let them reach each other on that port, and
+nothing else:
+
+```json
+"tagOwners": {
+  "tag:foreman-box": ["autogroup:admin"]
+},
+"grants": [
+  {"src": ["tag:foreman-box"], "dst": ["tag:foreman-box"], "ip": ["tcp:7311"]}
+]
+```
+
+The box page shows the address it takes moves on, and which boxes it can
+move environments to with their memory. Environments can't reach the
+port: the box firewall keeps them off the tailnet. Each move also has a
+secret of its own, which both boxes have to prove they know before
+anything goes across, so another device with access to the port can't
+send a box anything. A box without a tailnet address takes no moves.
+
 ### Only some of your machines
 
 To keep Foreman and its environments visible only to tagged development

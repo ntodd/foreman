@@ -65,6 +65,13 @@ defmodule ForemanAgent.VM.Machine do
   @doc "Stops the VM at once."
   @callback kill(env_id :: String.t(), Config.t()) :: :ok | {:error, String.t()}
 
+  @doc """
+  Holds an address slot for an environment whose VM arrived from another
+  box, so it comes back on the tap and address it had there.
+  """
+  @callback reserve(env_id :: String.t(), slot :: non_neg_integer(), Config.t()) ::
+              :ok | {:error, String.t()}
+
   @doc "Stops the VM and gives back its tap and address."
   @callback release(env_id :: String.t(), Config.t()) :: :ok | {:error, String.t()}
 

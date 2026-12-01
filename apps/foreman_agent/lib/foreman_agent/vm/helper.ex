@@ -128,6 +128,16 @@ defmodule ForemanAgent.VM.Helper do
     ])
   end
 
+  @doc """
+  Holds address slot `slot` for an environment whose VM arrived from
+  another box (version 5), so a restore brings it back on that tap.
+  """
+  def reserve(config, env_id, slot) do
+    if at_least?(config, 5),
+      do: request(config, ["reserve", env_id, Integer.to_string(slot)]),
+      else: {:error, "the VM helper is too old to take moves; re-run the install script"}
+  end
+
   @doc "Stops an environment's VM at once (its unit)."
   def stop(config, env_id), do: request(config, ["stop", env_id])
 

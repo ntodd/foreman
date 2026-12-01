@@ -42,9 +42,13 @@ defmodule ForemanAgent.VM.Env do
     e in SnapshotSyncError -> {:error, Exception.message(e)}
   end
 
-  defp ready_for_command(%Command{type: type}, config)
-       when type in ["env.create", "env.rebuild", "env.start"],
-       do: Machine.impl(config).ready(config)
+  defp ready_for_command(%Command{type: type, payload: p}, config)
+       when type in ["env.create", "env.rebuild", "env.start"] do
+    with :ok <- VM.Move.check_not_moving(config, p.env_id), do: Machine.impl(config).ready(config)
+  end
+
+  defp ready_for_command(%Command{type: "env.move_in"}, config),
+    do: Machine.impl(config).ready(config)
 
   defp ready_for_command(%Command{type: "env.stop", payload: p}, config) do
     if VM.suspended?(config, p.env_id), do: Machine.impl(config).ready(config), else: :ok
@@ -137,6 +141,15 @@ defmodule ForemanAgent.VM.Env do
         else: {:ok, result}
     end
   end
+
+  defp execute(%Command{type: "env.move_in", payload: p}, log, ctx),
+    do: VM.Move.move_in(p, log, ctx)
+
+  defp execute(%Command{type: "env.move_out", payload: p}, log, ctx),
+    do: VM.Move.move_out(p, log, ctx)
+
+  defp execute(%Command{type: "env.move_done", payload: p}, log, ctx),
+    do: VM.Move.done(p, log, ctx)
 
   defp execute(%Command{type: "env.destroy", payload: p}, log, ctx) do
     machine = Machine.impl(ctx.config)

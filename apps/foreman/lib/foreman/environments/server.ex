@@ -140,6 +140,10 @@ defmodule Foreman.Environments.Server do
       Operations.in_flight(env_id) ->
         :ok
 
+      # Mid-move, the box it's on is about to change.
+      Foreman.Moves.transferring?(env_id) ->
+        :ok
+
       not Boxes.online?(env.box_id) ->
         :ok
 
@@ -342,6 +346,9 @@ defmodule Foreman.Environments.Server do
   # What the rebuilt command carries (the secrets' hashes, whether it has
   # a token) replaces what the first send recorded, since that's what the
   # result will be judged against. The state before it began stays.
+  defp resend_op(%{action: action} = op, _env) when action in ["move_in", "move_out"],
+    do: Foreman.Moves.resend(op)
+
   defp resend_op(op, env) do
     result =
       with {:ok, _} <- WorkloadAccess.authorize(op, env),

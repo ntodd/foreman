@@ -623,7 +623,12 @@ defmodule Foreman.Boxes do
   def cordon(%Scope{} = scope, %Box{} = box), do: set_placement_state(scope, box, "cordoned")
 
   @doc "Lets a cordoned box take new environments again."
-  def uncordon(%Scope{} = scope, %Box{} = box), do: set_placement_state(scope, box, "active")
+  def uncordon(%Scope{} = scope, %Box{} = box) do
+    with {:ok, box} <- set_placement_state(scope, box, "active") do
+      Foreman.Moves.return_home(box.id)
+      {:ok, box}
+    end
+  end
 
   @doc "Whether a box takes no new environments (cordoned or draining)."
   def cordoned?(%Box{placement_state: state}), do: state in ["cordoned", "draining"]

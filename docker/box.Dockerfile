@@ -24,6 +24,16 @@ COPY cli/internal/ghattach internal/ghattach
 COPY cli/cmd/foreman-gh-attach cmd/foreman-gh-attach
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /foreman-gh-attach ./cmd/foreman-gh-attach
 
+# What carries an environment's VM between boxes (cli/cmd/foreman-move):
+# a static binary the agent runs, in the release's priv/tools/vm.
+FROM ${GO_IMAGE} AS foreman-move
+WORKDIR /src/cli
+COPY cli/go.mod cli/go.sum ./
+RUN go mod download
+COPY cli/internal/move internal/move
+COPY cli/cmd/foreman-move cmd/foreman-move
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /foreman-move ./cmd/foreman-move
+
 FROM ${ELIXIR_IMAGE} AS agent
 ARG FOREMAN_AGENT_VERSION=0.1.0
 ARG FOREMAN_RELEASE_PUBLIC_KEY=
@@ -39,6 +49,7 @@ RUN mix local.hex --force && mix local.rebar --force
 # What the release carries besides its own code (see rel/tools/bundle.sh).
 COPY apps/foreman_agent/rel/tools /tools-src
 RUN /tools-src/bundle.sh /tools
+COPY --from=foreman-move /foreman-move /tools/vm/foreman-move
 ENV FOREMAN_AGENT_TOOLS=/tools
 WORKDIR /src
 COPY apps/foreman_protocol apps/foreman_protocol
@@ -62,13 +73,14 @@ COPY --from=agent /foreman_agent.tar.gz /
 
 FROM ${RUNTIME_IMAGE} AS box
 # What the install script expects of a box: systemd, Docker Engine with
-# Compose, nftables (for the box firewall) and git. No Node: the agent
+# Compose, nftables (for the box firewall) and git, and conntrack, which
+# frees an address a VM leaves at once. No Node: the agent
 # brings devcontainers up itself. Nothing of Foreman's:
 # e2e/linux/run.sh installs the agent with the control plane's install
 # script, as on a real box.
 RUN apt-get update -y \
   && apt-get install -y --no-install-recommends systemd systemd-sysv dbus ca-certificates curl gnupg git procps iptables nftables \
-    iproute2 e2fsprogs util-linux \
+    iproute2 e2fsprogs util-linux conntrack \
   && install -m 0755 -d /etc/apt/keyrings \
   && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
   && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian trixie stable" > /etc/apt/sources.list.d/docker.list \

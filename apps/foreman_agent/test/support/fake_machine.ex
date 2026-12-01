@@ -183,6 +183,12 @@ defmodule ForemanAgent.Test.FakeMachine do
   end
 
   @impl true
+  def reserve(env_id, slot, _config) do
+    report({:reserve, slot}, env_id)
+    :ok
+  end
+
+  @impl true
   def unpause(env_id, _config) do
     report(:unpause, env_id)
     :ok

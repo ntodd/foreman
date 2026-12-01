@@ -56,7 +56,7 @@ defmodule ForemanAgent.Application do
           }
 
           Links.child_specs() ++
-            [ForemanAgent.Outbox, ForemanAgent.Ops] ++
+            [ForemanAgent.Outbox, ForemanAgent.Ops, ForemanAgent.VM.Move.Server] ++
             if(config.connect, do: [recover, link, ForemanAgent.VM.Reclaimer], else: [])
       end
 
