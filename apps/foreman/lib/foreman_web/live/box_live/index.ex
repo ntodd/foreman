@@ -453,7 +453,12 @@ defmodule ForemanWeb.BoxLive.Index do
             }> · {@card.box.owner_user.login}</span>
           </p>
         </div>
-        <.box_status online={@card.online} />
+        <div class="flex shrink-0 items-center gap-1.5">
+          <.badge :if={Foreman.Boxes.cordoned?(@card.box)} size="sm">
+            {if @card.box.placement_state == "draining", do: "Draining", else: "Cordoned"}
+          </.badge>
+          <.box_status online={@card.online} />
+        </div>
       </div>
 
       <div :if={@alerts} id={"#{@id}-issues"} class="mt-3 flex flex-wrap items-center gap-1.5 px-5">

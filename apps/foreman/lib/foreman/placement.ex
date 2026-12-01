@@ -23,7 +23,8 @@ defmodule Foreman.Placement do
   @type verdict :: :ok | {:no, String.t()}
 
   @doc """
-  Every box the user can use, each with whether it can take a new
+  Every box the user can use (or, with `for: :move`, could move one of
+  their environments to), each with whether it can take a new
   environment of `repo` (`:ok` or `{:no, reason}`) and what Auto weighs,
   best first; the ones that can't take it last. `except:` leaves boxes
   out.
@@ -32,10 +33,24 @@ defmodule Foreman.Placement do
   def rank(user, repo, limits, branch, opts \\ []) do
     except = Keyword.get(opts, :except, [])
 
-    Boxes.usable_boxes(%Foreman.Scope{user: user})
+    opts
+    |> candidates(user)
     |> Enum.reject(&(&1.id in except))
     |> Enum.map(&assess(&1, user, repo, limits, branch))
     |> Enum.sort_by(fn {box, verdict, info} -> sort_key(box, verdict, info) end)
+  end
+
+  # The boxes the user can use; for a move (`for: :move`), also the boxes
+  # that take environments moved off others, whoever's they are.
+  defp candidates(opts, user) do
+    usable = Boxes.usable_boxes(%Foreman.Scope{user: user})
+
+    if opts[:for] == :move do
+      ids = MapSet.new(usable, & &1.id)
+      usable ++ Enum.reject(Boxes.move_targets(), &MapSet.member?(ids, &1.id))
+    else
+      usable
+    end
   end
 
   @doc """
@@ -84,6 +99,8 @@ defmodule Foreman.Placement do
   defp verdict(box, placement) do
     cond do
       not Boxes.online?(box.id) -> {:no, "is offline"}
+      box.placement_state == "draining" -> {:no, "is being drained"}
+      box.placement_state == "cordoned" -> {:no, "is cordoned for maintenance"}
       problem = Boxes.vm_problem(box) -> {:no, vm_reason(problem)}
       match?({:refuse, _}, placement) -> {:no, "is full (#{elem(placement, 1)})"}
       true -> :ok

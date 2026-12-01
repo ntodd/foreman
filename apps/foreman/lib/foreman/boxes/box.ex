@@ -6,6 +6,7 @@ defmodule Foreman.Boxes.Box do
   use Foreman.Schema
 
   @policies ~w(allow warn refuse)
+  @placement_states ~w(active cordoned draining)
 
   schema "boxes" do
     field :name, :string
@@ -37,6 +38,11 @@ defmodule Foreman.Boxes.Box do
     # A reboot waiting for the box's environments to be suspended
     # (Foreman.Boxes.Reboots), or nil.
     field :reboot_plan, :map
+    # active, cordoned (no new environments) or draining (cordoned, with
+    # its environments moving off). See Foreman.Boxes.cordon/2.
+    field :placement_state, :string, default: "active"
+    # Environments moved off other boxes can come here, whoever's they are.
+    field :accepts_moves, :boolean, default: false
     # Protocol 6: whether it can run environment VMs (string keys: ready,
     # reason, nested, reflink).
     field :vm, :map
@@ -46,6 +52,7 @@ defmodule Foreman.Boxes.Box do
   end
 
   def policies, do: @policies
+  def placement_states, do: @placement_states
 
   def settings_changeset(box, attrs) do
     box
@@ -56,7 +63,8 @@ defmodule Foreman.Boxes.Box do
       :memory_threshold,
       :desired_agent_version,
       :owner_user_id,
-      :shared_user_ids
+      :shared_user_ids,
+      :accepts_moves
     ])
     |> validate_required([:name])
     |> validate_name()

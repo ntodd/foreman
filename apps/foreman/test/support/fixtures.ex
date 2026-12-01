@@ -89,6 +89,8 @@ defmodule Foreman.Fixtures do
         agent_version: "0.1.0",
         protocol_version: Map.get(attrs, :protocol_version, ForemanProtocol.version()),
         vm: Map.get(attrs, :vm),
+        accepts_moves: Map.get(attrs, :accepts_moves, false),
+        placement_state: Map.get(attrs, :placement_state, "active"),
         feature_version: Map.get(attrs, :feature_version)
       }
       |> Repo.insert!()

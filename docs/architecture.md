@@ -589,6 +589,8 @@ Auto (`Foreman.Placement`) looks at the boxes the person can use and leaves out 
 
 When the preferred box can't take the environment, it goes on Auto's pick of the others and shows as away from the box it prefers, with `return_home` set. A preferred box that's only offline, with no other box that can take it, gets the environment anyway, and the create waits for the box as it always has. The public API's `box_id` is a preference the same way; without one, the environment prefers no box.
 
+An admin can cordon a box from its page (`Foreman.Boxes.cordon/2`): no new environment goes on it, whether by Auto or because it's preferred (those go elsewhere, away), until it's uncordoned. What's on it keeps running and can be started and stopped. A box set to take environments moved off other boxes (`accepts_moves`) is a target for moving anyone's environments, without being shared for new ones.
+
 ## Isolation and security model
 
 ### What the agent can do
