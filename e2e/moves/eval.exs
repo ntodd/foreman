@@ -38,6 +38,24 @@ defmodule E2EMoves do
     )
   end
 
+  # An environment's latest operations, with the box each went to and the
+  # end of its log: what a stuck move is waiting on.
+  def ops(slug) do
+    E2E.admin()
+    env = Repo.get_by!(Environment, slug: slug)
+
+    for op <- env.id |> Foreman.Operations.list_for_environment(8) |> Enum.reverse() do
+      box = op.box_id && Repo.get(Boxes.Box, op.box_id)
+
+      IO.puts(
+        "OP #{op.action} box=#{box && box.name} status=#{op.status} " <>
+          "dispatched=#{op.dispatched_at} finished=#{op.finished_at} error=#{inspect(op.error)}"
+      )
+
+      op |> Foreman.Operations.log() |> to_string() |> String.split("\n") |> Enum.take(-6) |> Enum.each(&IO.puts("    " <> &1))
+    end
+  end
+
   # Each finished move of an environment, as JSON lines for the benchmark:
   # how long the whole move took, and its transfer.
   def bench(slug) do

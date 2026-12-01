@@ -124,7 +124,11 @@ wait_env() { # slug, field, value, seconds
       fail "$1 errored waiting for $2=$3"
     fi
     i=$((i + 3))
-    [ $i -lt "$4" ] || { cp_eval "E2EMoves.env(\"$1\")" >&2; fail "timed out waiting for $1 $2=$3"; }
+    [ $i -lt "$4" ] || {
+      cp_eval "E2EMoves.env(\"$1\")" >&2
+      cp_eval "E2EMoves.ops(\"$1\")" | sed -n '/^OP /,$p' >&2
+      fail "timed out waiting for $1 $2=$3"
+    }
     sleep 3
   done
   echo "ok: $1 $2=$3"
