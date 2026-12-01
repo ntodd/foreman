@@ -73,13 +73,14 @@ COPY --from=agent /foreman_agent.tar.gz /
 
 FROM ${RUNTIME_IMAGE} AS box
 # What the install script expects of a box: systemd, Docker Engine with
-# Compose, nftables (for the box firewall) and git. No Node: the agent
+# Compose, nftables (for the box firewall) and git, and conntrack, which
+# frees an address a VM leaves at once. No Node: the agent
 # brings devcontainers up itself. Nothing of Foreman's:
 # e2e/linux/run.sh installs the agent with the control plane's install
 # script, as on a real box.
 RUN apt-get update -y \
   && apt-get install -y --no-install-recommends systemd systemd-sysv dbus ca-certificates curl gnupg git procps iptables nftables \
-    iproute2 e2fsprogs util-linux \
+    iproute2 e2fsprogs util-linux conntrack \
   && install -m 0755 -d /etc/apt/keyrings \
   && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
   && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian trixie stable" > /etc/apt/sources.list.d/docker.list \

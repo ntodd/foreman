@@ -331,6 +331,8 @@ How it moves depends on its state:
 | Suspended, another box | cold | Its disks; the saved memory stays behind, so it arrives stopped. |
 | Running | cold, stopped first | It stops, moves, and starts again on the new box. |
 
+A move with its memory needs the environment's address slot free on the new box. A box frees the slot of a VM that leaves once `conntrack` has cleared that address's connections; a box without `conntrack` holds it until it reboots, and a move with memory onto that box fails until then.
+
 A move someone asks for leaves the box it prefers as it was, unless they tick **Make it the box it prefers**: until someone clicks **Move back**, it shows as away. A move Foreman makes by itself marks it to go back on its own (`return_home`).
 
 **Draining** a box (an admin, from its page) cordons it and moves its environments to the boxes that suit them best, two at a time (`Foreman.Placement` for a move puts boxes in the same move group first). An environment no box can take stays, and the page says why. Once nothing is left, it's safe to reboot. **End the drain** lets the box take environments again, and the ones the drain moved come back by themselves. Environments marked to go back return once their box can have them (online, not cordoned or draining, with room): a stopped or suspended one straight away, two at a time onto each box, checked when a box rejoins, is uncordoned or undrained, and every five minutes.
