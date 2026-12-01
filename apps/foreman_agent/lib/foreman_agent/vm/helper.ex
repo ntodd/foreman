@@ -23,6 +23,9 @@ defmodule ForemanAgent.VM.Helper do
   # Version 5 starts a VM on the address slot it's given, gives a tap's box
   # end a MAC of its slot, and says its pool. Not required: an agent
   # leaves slots out with an older helper.
+  # Version 6 sets a running VM's memory limit, which makes room for its
+  # snapshot while it's saved. Not required either: an agent saves a VM
+  # in the limit it started with on an older helper.
   @version 4
   @timeout 60_000
 
@@ -136,6 +139,25 @@ defmodule ForemanAgent.VM.Helper do
     if at_least?(config, 5),
       do: request(config, ["reserve", env_id, Integer.to_string(slot)]),
       else: {:error, "the VM helper is too old to take moves; re-run the install script"}
+  end
+
+  @doc """
+  Sets a running VM's memory limit (version 6): `:saving` makes room for
+  its snapshot, which Cloud Hypervisor writes through the page cache that
+  counts against the VM; `:running` puts back the limit it started with.
+  `:unsupported` with an older helper, which isn't asked.
+  """
+  @spec limit(Config.t(), String.t(), pos_integer(), :saving | :running) ::
+          :ok | :unsupported | {:error, String.t()}
+  def limit(config, env_id, memory_mb, mode) when mode in [:saving, :running] do
+    if at_least?(config, 6) do
+      saving = if mode == :saving, do: ["saving"], else: []
+
+      with {:ok, _} <- request(config, ["limit", env_id, Integer.to_string(memory_mb)] ++ saving),
+           do: :ok
+    else
+      :unsupported
+    end
   end
 
   @doc "Stops an environment's VM at once (its unit)."

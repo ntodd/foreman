@@ -70,7 +70,38 @@ logs() {
       journalctl --no-pager -n 80 -u "foreman-vm-*"' >&2 2>&1 || true
     docker exec "$project-box$n" sh -c 'for log in /srv/foreman/vms/*/serial.log /srv/foreman/vms/*/ch.log; do
       [ -e "$log" ] || continue; echo "== $log"; tail -n 40 "$log"; done' >&2 2>&1 || true
+    if [ -s "$work/box$n/e2e/memory.log" ]; then
+      echo "== box$n's VM memory, sampled through the suspend (MiB)" >&2
+      tail -n 80 "$work/box$n/e2e/memory.log" >&2
+    fi
   done
+}
+
+# Samples a VM unit's memory (MiB) until the unit is gone, into the box's
+# e2e directory: what a suspend charges the VM, against its limit.
+sample_memory() { # box number, env id
+  docker exec -i "$project-box$1" sh -c 'cat > /var/lib/foreman-e2e/sample-memory && chmod +x /var/lib/foreman-e2e/sample-memory' <<'EOF'
+#!/bin/sh
+cg=/sys/fs/cgroup/foreman.slice/foreman-vm-$1.service
+out=/var/lib/foreman-e2e/memory.log
+: > "$out"
+i=0
+while [ -d "$cg" ] && [ $i -lt 3000 ]; do
+  awk -v now="$(date +%s.%N)" -v cur="$(cat "$cg/memory.current")" -v max="$(cat "$cg/memory.max")" \
+    -v oom="$(awk '$1 == "oom_kill" {print $2}' "$cg/memory.events")" '
+    $1 ~ /^(anon|file|file_dirty|file_writeback|shmem)$/ { s = s " " $1 "=" int($2 / 1048576) }
+    END { if (max != "max") max = int(max / 1048576)
+      printf "%.1f current=%d max=%s oom_kill=%s%s\n", now, cur / 1048576, max, oom, s }' "$cg/memory.stat" >> "$out" 2>/dev/null || break
+  i=$((i + 1))
+  sleep 0.2
+done
+EOF
+  docker exec -d "$project-box$1" /var/lib/foreman-e2e/sample-memory "$2"
+}
+
+# The highest a sampled field got, in MiB.
+memory_peak() { # box number, field
+  sed -n "s/.* $2=\([0-9]*\).*/\1/p" "$work/box$1/e2e/memory.log" | sort -n | tail -1
 }
 
 wait_for() { # description, seconds, command...
@@ -198,6 +229,14 @@ cat >> "$work/overlay/.devcontainer/docker-compose.yml" <<'EOF'
     image: mcr.microsoft.com/devcontainers/base:debian
     command: ["sh", "-c", "while :; do echo \"PROBE beat $$(cat /proc/sys/kernel/random/boot_id) $$(date +%s)\"; sleep 1; done"]
     stop_grace_period: 1s
+  ballast:
+    # Half the guest's memory in use, as in an environment that's been
+    # working a while: saving it to disk has to fit in the VM's limit
+    # however much of its memory the guest has touched.
+    image: mcr.microsoft.com/devcontainers/base:debian
+    shm_size: 1100m
+    command: ["sh", "-c", "dd if=/dev/zero of=/dev/shm/fill bs=1M count=1024 status=none; echo \"PROBE ballast $$(du -m /dev/shm/fill | cut -f1)\"; exec sleep infinity"]
+    stop_grace_period: 1s
 EOF
 rm -rf "$work/git"
 mkdir -p "$work/git"
@@ -311,8 +350,12 @@ read -r boot_before _ <<EOF
 $(beat)
 EOF
 [ -n "$boot_before" ] || fail "no heartbeat"
+grep -q "PROBE ballast 1024" "$work/beat.log" || fail "the guest's memory wasn't filled"
+sample_memory 1 "$env_id"
 lv_click "/environments/$env_id" action '{"do":"suspend"}' >/dev/null || fail "couldn't suspend"
 wait_env "$slug" observed suspended 300
+echo "ok: suspended; the VM peaked at $(memory_peak 1 current) MiB of its $(memory_peak 1 max) MiB limit" \
+  "($(memory_peak 1 anon) MiB its own, $(memory_peak 1 file) MiB page cache, $(memory_peak 1 file_dirty) MiB dirty)"
 size=$(data_size 1)
 lv_click "/environments/$env_id" move "{\"box\":\"$box2_id\"}" >/dev/null || fail "couldn't ask for the move"
 wait_env "$slug" box box2 900

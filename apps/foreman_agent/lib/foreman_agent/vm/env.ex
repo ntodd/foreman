@@ -109,7 +109,7 @@ defmodule ForemanAgent.VM.Env do
 
           {:error, message} ->
             VM.remove_tree(tmp)
-            {:error, message}
+            {:error, snapshot_error(machine, p.env_id, ctx.config, message)}
         end
 
       VM.suspended?(ctx.config, p.env_id) ->
@@ -363,6 +363,19 @@ defmodule ForemanAgent.VM.Env do
     end
 
     remove_discarded(paths, runner)
+  end
+
+  # The kernel killing the VM for its memory cuts Cloud Hypervisor's API
+  # off mid-snapshot, which says only that its connection closed.
+  defp snapshot_error(machine, env_id, config, message) do
+    case machine.inventory_state(env_id, config) do
+      {:oom_kill, _at} ->
+        "the VM ran out of memory while it was being saved to disk, and stopped. " <>
+          "What was in its memory is lost."
+
+      _ ->
+        message
+    end
   end
 
   defp suspend_result(config, env_id) do

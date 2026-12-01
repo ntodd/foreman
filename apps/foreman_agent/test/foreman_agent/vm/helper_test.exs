@@ -99,4 +99,32 @@ defmodule ForemanAgent.VM.HelperTest do
       assert Helper.pool(config) == :error
     end
   end
+
+  describe "limit/4" do
+    @env "6f1c1d1e-9a3b-4c1f-8f5e-2d7a9b0c1e2f"
+
+    test "makes room for a VM's snapshot, and puts its limit back", ctx do
+      config = helper(ctx, %{"version" => "ok 6", "limit" => "ok 4608"})
+
+      assert Helper.limit(config, @env, 2048, :saving) == :ok
+      assert_received {:vmctl, "limit " <> @env <> " 2048 saving"}
+
+      assert Helper.limit(config, @env, 2048, :running) == :ok
+      assert_received {:vmctl, "limit " <> @env <> " 2048"}
+    end
+
+    test "says why the helper wouldn't", ctx do
+      config =
+        helper(ctx, %{"version" => "ok 6", "limit" => "error the environment's VM isn't running"})
+
+      assert Helper.limit(config, @env, 2048, :saving) ==
+               {:error, "the environment's VM isn't running"}
+    end
+
+    test "an older helper can't, and isn't asked", ctx do
+      config = helper(ctx, %{"version" => "ok 5"})
+      assert Helper.limit(config, @env, 2048, :saving) == :unsupported
+      refute_received {:vmctl, "limit " <> _}
+    end
+  end
 end

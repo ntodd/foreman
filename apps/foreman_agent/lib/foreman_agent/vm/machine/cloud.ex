@@ -129,10 +129,17 @@ defmodule ForemanAgent.VM.Machine.Cloud do
     end
   end
 
+  # Cloud Hypervisor writes the guest's memory through the page cache,
+  # which counts against the VM's unit: in the limit the VM started with,
+  # a guest that's used most of its memory leaves too little room for the
+  # snapshot's dirty pages, and the kernel kills the VM. The helper makes
+  # room for the snapshot while it's written (version 6).
   @impl true
   def snapshot(env_id, dir, config) do
     # Paused already by a suspend that was cut short: pausing again fails.
     _ = unpause(env_id, config)
+    memory_mb = memory_mb(config, env_id)
+    room? = memory_mb != nil and make_room(config, env_id, memory_mb)
 
     with :ok <- api_ok(api(config, env_id, :put, "vm.pause"), "pause"),
          :ok <- snapshot_to(config, env_id, dir) do
@@ -140,6 +147,10 @@ defmodule ForemanAgent.VM.Machine.Cloud do
       _ = api(config, env_id, :put, "vmm.shutdown")
 
       if wait_stopped(env_id, config, 30_000), do: :ok, else: kill(env_id, config)
+    else
+      error ->
+        if room?, do: take_back_room(config, env_id, memory_mb, dir)
+        error
     end
   end
 
@@ -154,6 +165,43 @@ defmodule ForemanAgent.VM.Machine.Cloud do
         # Back to running, as it was.
         _ = api(config, env_id, :put, "vm.resume")
         api_ok(error, "snapshot")
+    end
+  end
+
+  # The guest's memory, as the VM booted with it.
+  defp memory_mb(config, env_id) do
+    with {:ok, meta} <- VM.read_meta(config, env_id),
+         %{memory_mb: mb} <- VM.boot_size(meta) do
+      mb
+    else
+      _ -> nil
+    end
+  end
+
+  defp make_room(config, env_id, memory_mb) do
+    case Helper.limit(config, env_id, memory_mb, :saving) do
+      :ok ->
+        true
+
+      :unsupported ->
+        false
+
+      {:error, message} ->
+        Logger.warning("couldn't make room to save the VM for #{env_id}: #{message}")
+        false
+    end
+  end
+
+  # A VM that's still running goes back to the limit it started with. The
+  # unfinished snapshot goes first: lowering the limit below the pages
+  # it has in the page cache would have the kernel kill the VM after all.
+  defp take_back_room(config, env_id, memory_mb, dir) do
+    if running?(env_id, config) do
+      _ = VM.remove_tree(dir)
+
+      with {:error, message} <- Helper.limit(config, env_id, memory_mb, :running) do
+        Logger.warning("couldn't put back the memory limit of the VM for #{env_id}: #{message}")
+      end
     end
   end
 

@@ -17,6 +17,7 @@
 #   adopt ENV_ID STAGE_NONCE GUEST_SHA256
 #   start ENV_ID CPUS MEMORY_MB GUEST_SHA256 AGENT_VERSION [SLOT]
 #   restore ENV_ID CPUS MEMORY_MB
+#   limit ENV_ID MEMORY_MB [saving]  (a running VM's memory limit; saving: room for its snapshot)
 #   reserve ENV_ID SLOT        (holds a slot for a VM that arrived from another box)
 #   receive ENV_ID CPUS MEMORY_MB SLOT  (a VM about to arrive running from another box)
 #   stop ENV_ID
@@ -50,7 +51,7 @@ set -u
 # Byte ranges in the request's patterns, whatever the locale.
 export LC_ALL=C
 
-VERSION=5
+VERSION=6
 
 SRV=/srv/foreman
 AGENT_ROOT=/opt/foreman-agent
@@ -241,13 +242,22 @@ ch_binary() {
   [ "$#" -eq 1 ] && [ -x "$1" ] && echo "$1"
 }
 
+# A VM's memory limit (MiB): the guest's memory, and room for Cloud
+# Hypervisor itself. While the VM is saved to disk, room for the snapshot
+# too: Cloud Hypervisor writes the guest's memory through the page cache,
+# which counts against the VM's unit, and with no swap for the guest's
+# memory, a guest that's used most of it leaves too little room for the
+# snapshot's dirty pages, and the kernel kills the VM.
+memory_max() { # memory_mb [saving]
+  if [ "${2:-}" = saving ]; then echo $(($1 * 2 + 512)); else echo $(($1 + 512)); fi
+}
+
 # Runs Cloud Hypervisor in the VM's unit; the rest of the arguments are its own.
 run_unit() { # env_id cpus memory_mb vm_dir ch args...
   id=$1 cpus=$2 memory=$3 vm=$4 ch=$5
   shift 5
   unit=${unit_prefix:-foreman-vm}-$id
   systemctl reset-failed "$unit.service" >/dev/null 2>&1 || true
-  # Room for Cloud Hypervisor itself on top of the guest's memory.
   # The offline initializer must finish before its copy can be published.
   if [ "${unit_prefix:-}" = foreman-adopt ]; then
     set -- --collect --wait -p RuntimeMaxSec=90 -p PrivateNetwork=yes -- "$ch" --log-file "$vm/ch.log" "$@"
@@ -257,7 +267,7 @@ run_unit() { # env_id cpus memory_mb vm_dir ch args...
   # Keep failed VM units until the next start so the agent can read Result.
   systemd-run --unit="$unit" --slice=foreman.slice --quiet \
     --uid="$AGENT_USER" --gid="$vm_group" -p SupplementaryGroups=kvm -p ProtectProc=ptraceable -p RestrictNamespaces=yes \
-    -p "MemoryMax=$((memory + 512))M" -p MemorySwapMax=0 -p "CPUQuota=$((cpus * 100))%" \
+    -p "MemoryMax=$(memory_max "$memory")M" -p MemorySwapMax=0 -p "CPUQuota=$((cpus * 100))%" \
     -p TasksMax=1024 -p UMask=0077 -p NoNewPrivileges=yes -p ProtectSystem=strict \
     -p ProtectHome=yes -p PrivateTmp=yes -p ProtectKernelTunables=yes \
     -p ProtectKernelModules=yes -p ProtectKernelLogs=yes -p ProtectControlGroups=yes \
@@ -481,6 +491,23 @@ cmd_receive() {
   answer "ok receiving $tap $guest_ip"
 }
 
+cmd_limit() {
+  if { [ "$#" -ne 2 ] && { [ "$#" -ne 3 ] || [ "$3" != saving ]; }; } || ! uuid_ok "$1"; then
+    answer "error limit takes ENV_ID MEMORY_MB [saving]"
+  fi
+  int_between "$2" 256 4194304 || answer "error bad memory size"
+  memory=$(awk '$1 == "MemTotal:" && $3 == "kB" {print int($2 / 1024)}' "$MEMINFO") ||
+    answer "error could not read host memory"
+  int_between "$2" 256 "$memory" || answer "error requested memory exceeds host capacity"
+  unit=foreman-vm-$1.service
+  systemctl is-active --quiet "$unit" || answer "error the environment's VM isn't running"
+  max=$(memory_max "$2" "${3:-}")
+  # For as long as the unit runs: the next start sets it afresh.
+  systemctl set-property --runtime "$unit" "MemoryMax=${max}M" >/dev/null 2>&1 ||
+    answer "error could not set the VM's memory limit"
+  answer "ok $max"
+}
+
 cmd_tap() {
   if [ "$#" -ne 1 ] || ! uuid_ok "$1"; then answer "error tap takes ENV_ID"; fi
   n=$(existing_index "$1") || answer "error the environment has no address"
@@ -549,6 +576,7 @@ dispatch() {
     pool) answer "ok $POOL" ;;
     landlock) need_landlock && answer "ok" ;;
     tap) cmd_tap "$@" ;;
+    limit) cmd_limit "$@" ;;
     reserve) cmd_reserve "$@" ;;
     receive) cmd_receive "$@" ;;
     start) cmd_start "$@" ;;
