@@ -27,7 +27,9 @@ mkdir -p "$out"
 if [ "$arch" = x64 ]; then
   line=$(grep -v '^#' "$here/cloud-hypervisor.sha256")
   path=${line##* }
-  curl -fsSL -o "$tmp/cloud-hypervisor-static" \
+  # GitHub's release downloads sometimes answer 618 (an expired signed
+  # URL). Asking again gets a fresh one; the digest check below stands.
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o "$tmp/cloud-hypervisor-static" \
     "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/$path"
   (cd "$tmp" && printf '%s  cloud-hypervisor-static\n' "${line%% *}" | sha256sum -c - >/dev/null) || {
     echo "bundle.sh: $path doesn't match its digest" >&2
