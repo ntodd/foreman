@@ -1,7 +1,7 @@
 defmodule ForemanWeb.EnvironmentLive.Show do
   @moduledoc """
   One environment: how to connect and the ports listening in it, its
-  state and actions, the
+  state and actions, what's wrong when it's partly running, the
   restart-now-or-later choice after a secrets change, its operations
   with live logs, its own secrets, and a destroy that checks git first.
   """
@@ -9,7 +9,7 @@ defmodule ForemanWeb.EnvironmentLive.Show do
 
   import ForemanWeb.ForemanComponents
 
-  alias Foreman.{Boxes, Capacity, Environments, Moves, Operations, Placement, Ports}
+  alias Foreman.{Boxes, Capacity, Containers, Environments, Moves, Operations, Placement, Ports}
   alias ForemanWeb.EnvironmentConnection
 
   alias Foreman.Environments.Environment
@@ -65,6 +65,7 @@ defmodule ForemanWeb.EnvironmentLive.Show do
     |> assign(:provisioned, Capacity.provisioned(env, env.repo))
     |> assign(:usage, Foreman.Capacity.Tracker.latest_usage(env.id))
     |> assign(:ports, Ports.for_environment(env.id))
+    |> assign(:containers, Containers.for_environment(env.id))
     |> select_default_op()
     |> then(&if(came_up?(previous, env), do: check_branch(&1), else: &1))
   end
@@ -255,6 +256,20 @@ defmodule ForemanWeb.EnvironmentLive.Show do
   end
 
   def handle_event("later", _params, socket), do: {:noreply, assign(socket, :later, true)}
+
+  # Only a service the box reported: the name comes from the client.
+  def handle_event("service_logs", %{"service" => service}, socket) do
+    %{current_scope: scope, env: env, containers: report} = socket.assigns
+
+    if report && Enum.any?(report.containers, &(&1.service == service)) do
+      case Environments.logs(scope, env, service) do
+        {:ok, op} -> {:noreply, socket |> load() |> watch_op(op.id)}
+        {:error, reason} -> {:noreply, put_flash(socket, :error, error_message(reason))}
+      end
+    else
+      {:noreply, socket}
+    end
+  end
 
   def handle_event("edit_limits", _params, socket) do
     env = socket.assigns.env
@@ -466,6 +481,9 @@ defmodule ForemanWeb.EnvironmentLive.Show do
 
   def handle_info({:ports, env_id, ports}, %{assigns: %{env: %{id: env_id}}} = socket),
     do: {:noreply, assign(socket, :ports, ports)}
+
+  def handle_info({:containers, env_id, report}, %{assigns: %{env: %{id: env_id}}} = socket),
+    do: {:noreply, assign(socket, :containers, report)}
 
   # An agent that joins can ship a newer feature.
   def handle_info({:box, _event, box_id}, %{assigns: %{env: %{box_id: box_id}}} = socket),
@@ -845,6 +863,12 @@ defmodule ForemanWeb.EnvironmentLive.Show do
           It picks up where it left off, processes and all, once the box is back.
         </p>
       </.callout>
+
+      <.container_problems
+        :if={show_container_problems?(@env, @containers)}
+        env={@env}
+        report={@containers}
+      />
 
       <%!-- Also after a failed stop or secrets write, which leave the state as it was. --%>
       <.callout
@@ -1242,6 +1266,135 @@ defmodule ForemanWeb.EnvironmentLive.Show do
     </Layouts.app>
     """
   end
+
+  # Partly running, or running with a failing health check.
+  defp show_container_problems?(%{observed_state: "partial"}, _report), do: true
+
+  defp show_container_problems?(%{observed_state: "running"} = env, report),
+    do: Containers.problems(report, env.devcontainer_service) != []
+
+  defp show_container_problems?(_env, _report), do: false
+
+  attr :env, Environment, required: true
+  attr :report, :map, default: nil
+
+  # What's wrong, as far as the box has said: the containers that aren't
+  # right, or why it couldn't see inside the VM.
+  defp container_problems(assigns) do
+    report = assigns.report || %{}
+
+    assigns =
+      assign(assigns,
+        problems: Containers.problems(assigns.report, assigns.env.devcontainer_service),
+        reason: report[:reason],
+        detail: report[:detail],
+        box: assigns.env.box.name
+      )
+
+    ~H"""
+    <.callout kind="warning" id="container-problems">
+      <p class="font-medium">
+        {if @env.observed_state == "partial",
+          do: "Not everything in this environment is running.",
+          else: "Not everything in this environment is healthy."}
+      </p>
+      <p :if={@reason} class="mt-0.5">{reason_text(@reason, @detail, @box)}</p>
+      <p
+        :if={@reason == "guest_error" and @detail}
+        class="mt-1 whitespace-pre-wrap break-words font-mono text-xs"
+      >
+        {@detail}
+      </p>
+      <ul :if={@problems != []} class="mt-2 space-y-2">
+        <li
+          :for={c <- @problems}
+          id={"container-#{c.service}"}
+          class="flex items-start justify-between gap-3"
+        >
+          <div class="min-w-0">
+            <p>
+              <span class="font-mono font-medium">{c.service}</span> {problem_text(c)}.
+            </p>
+            <p :if={c[:error]} class="mt-0.5 break-words font-mono text-xs">{c.error}</p>
+            <p :if={c[:health_output]} class="mt-0.5 break-words font-mono text-xs">
+              Last check: {c.health_output}
+            </p>
+          </div>
+          <div class="flex shrink-0 items-center gap-2">
+            <span :if={at = stopped_at(c)} class="text-xs opacity-80">
+              Stopped <.local_time id={"container-#{c.service}-at"} at={at} format="relative" />
+            </span>
+            <.button
+              size="sm"
+              variant="ghost"
+              icon="hero-document-text-mini"
+              phx-click="service_logs"
+              phx-value-service={c.service}
+            >Logs</.button>
+          </div>
+        </li>
+      </ul>
+      <p :if={is_nil(@reason) and @problems == []} class="mt-0.5">
+        {@box} hasn't said which containers aren't running. Their logs may show why.
+      </p>
+      <:actions :if={is_nil(@reason) and @problems == []}>
+        <.button size="sm" phx-click="action" phx-value-do="logs" icon="hero-document-text-mini">
+          Container logs
+        </.button>
+      </:actions>
+    </.callout>
+    """
+  end
+
+  defp problem_text(%{oom_killed: true}), do: "ran out of memory and was killed"
+  defp problem_text(%{state: "exited", exit_code: code}), do: "stopped with exit code #{code}"
+  defp problem_text(%{state: "exited"}), do: "has stopped"
+
+  defp problem_text(%{state: "restarting", exit_code: code}),
+    do: "keeps restarting (exit code #{code})"
+
+  defp problem_text(%{state: "restarting"}), do: "keeps restarting"
+  defp problem_text(%{state: "created"}), do: "was created but never started"
+  defp problem_text(%{state: "dead"}), do: "was marked dead by Docker"
+  defp problem_text(%{state: "paused"}), do: "is paused"
+  defp problem_text(%{state: "removing"}), do: "is being removed"
+  defp problem_text(%{state: "running"}), do: "is running but failing its health check"
+  defp problem_text(%{state: state}), do: "is #{String.slice(state, 0, 40)}"
+
+  # A container that keeps restarting stops every few seconds; that time
+  # isn't worth showing.
+  defp stopped_at(%{state: state, finished_at: at}) when state in ~w(exited dead) do
+    case DateTime.from_unix(at) do
+      {:ok, at} -> at
+      {:error, _} -> nil
+    end
+  end
+
+  defp stopped_at(_container), do: nil
+
+  defp reason_text("vm_unknown", _detail, box),
+    do: "#{box} couldn't tell whether the VM is running."
+
+  defp reason_text("guest_unreachable", "timeout", box),
+    do: "The VM is running, but the agent inside it didn't answer #{box} in time."
+
+  defp reason_text("guest_unreachable", "not_connected", box),
+    do:
+      "The VM is running, but the agent inside it isn't connected to #{box}. It may still be starting."
+
+  defp reason_text("guest_unreachable", _detail, box),
+    do: "The VM is running, but #{box} can't reach the agent inside it."
+
+  defp reason_text("guest_error", nil, _box),
+    do: "The VM is running, but the agent inside it reported an error."
+
+  defp reason_text("guest_error", _detail, _box),
+    do: "The VM is running, but the agent inside it reported an error:"
+
+  defp reason_text("guest_invalid", _detail, box),
+    do: "The agent inside the VM sent a report #{box} couldn't read."
+
+  defp reason_text(_reason, _detail, box), do: "#{box} couldn't see inside the VM."
 
   defp commits(1, adjective), do: "1 #{adjective} commit"
   defp commits(n, adjective), do: "#{n} #{adjective} commits"

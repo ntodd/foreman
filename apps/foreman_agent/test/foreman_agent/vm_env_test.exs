@@ -1131,6 +1131,92 @@ defmodule ForemanAgent.VMEnvTest do
       end
     end
 
+    test "what the guest says is wrong with a container reaches the control plane", ctx do
+      neon = %{
+        "id" => "c2",
+        "service" => "neon-local",
+        "state" => "restarting",
+        "exit_code" => 1,
+        "oom_killed" => true,
+        "error" => "no such file",
+        "finished_at" => 1_798_800_000,
+        "health" => "unhealthy",
+        "health_output" => "pg_isready: no response"
+      }
+
+      Agent.update(ctx.inventory, fn _ ->
+        {:ok,
+         [
+           %{
+             "env_id" => @env,
+             "slug" => "hello-1",
+             "state" => "partial",
+             "containers" => [%{"id" => "c1", "service" => "app", "state" => "running"}, neon]
+           }
+         ]}
+      end)
+
+      assert {:ok, [entry]} = Status.inventory(ctx.config)
+      assert entry.state == "partial"
+      refute Map.has_key?(entry, :reason)
+
+      assert [%{id: "c1"}, %{service: "neon-local"} = c2] = entry.containers
+      assert c2.exit_code == 1
+      assert c2.oom_killed
+      assert c2.error == "no such file"
+      assert c2.finished_at == 1_798_800_000
+      assert c2.health_output == "pg_isready: no response"
+
+      assert {:ok, _} = ForemanProtocol.Event.new("box.inventory", %{environments: [entry]})
+    end
+
+    test "a guest that answers with an error says so", ctx do
+      Agent.update(ctx.inventory, fn _ -> {:error, "couldn't list containers: :econnrefused"} end)
+
+      assert {:ok, [entry]} = Status.inventory(ctx.config)
+
+      assert %{
+               state: "partial",
+               reason: "guest_error",
+               detail: "couldn't list containers: :econnrefused",
+               containers: []
+             } = entry
+
+      assert {:ok, _} = ForemanProtocol.Event.new("box.inventory", %{environments: [entry]})
+    end
+
+    test "a guest report the box can't use says so", ctx do
+      Agent.update(ctx.inventory, fn _ ->
+        {:ok, [%{"env_id" => @env, "slug" => "hello-1", "state" => "sideways"}]}
+      end)
+
+      assert {:ok, [%{state: "partial", reason: "guest_invalid"} = entry]} =
+               Status.inventory(ctx.config)
+
+      refute Map.has_key?(entry, :detail)
+    end
+
+    test "a guest that doesn't answer in time says so", ctx do
+      # Busy past the box's wait for an answer.
+      Agent.cast(ctx.inventory, fn state ->
+        Process.sleep(4_000)
+        state
+      end)
+
+      assert {:ok, [%{state: "partial", reason: "guest_unreachable", detail: "timeout"}]} =
+               Status.inventory(ctx.config)
+    end
+
+    test "a VM whose state the box can't read says so", ctx do
+      FakeMachine.reconfigure(inventory_state: :unknown)
+      on_exit(fn -> FakeMachine.reconfigure(inventory_state: nil) end)
+
+      assert {:ok, [%{state: "partial", reason: "vm_unknown"} = entry]} =
+               Status.inventory(ctx.config)
+
+      assert {:ok, _} = ForemanProtocol.Event.new("box.inventory", %{environments: [entry]})
+    end
+
     test "inventory shows a stopped VM as stopped", ctx do
       FakeMachine.kill(@env, ctx.config)
 

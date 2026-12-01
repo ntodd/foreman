@@ -155,10 +155,29 @@ defmodule ForemanAgent.Handler do
     if ctx.config.mode == :host, do: VM.Status.stats(ctx), else: Stats.collect(ctx)
   end
 
+  # Docker's list says a container stopped; its details say why. Only
+  # those with something wrong are inspected, and not without limit.
+  @max_inspected 16
+
   defp docker_inventory do
     case Docker.list_containers(["foreman.env_id"]) do
-      {:ok, containers} -> {:ok, Inventory.from_containers(containers)}
+      {:ok, containers} -> {:ok, Inventory.from_containers(containers, details(containers))}
       {:error, reason} -> {:error, "couldn't list containers: #{inspect(reason)}"}
+    end
+  end
+
+  defp details(containers) do
+    for %{"Id" => id} = container <- containers,
+        is_binary(id) and Inventory.needs_details?(container),
+        reduce: %{} do
+      acc when map_size(acc) >= @max_inspected ->
+        acc
+
+      acc ->
+        case Docker.inspect_container(id) do
+          {:ok, %{} = info} -> Map.put(acc, id, info)
+          _ -> acc
+        end
     end
   end
 

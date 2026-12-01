@@ -248,12 +248,7 @@ defmodule ForemanAgent.VM do
                     env_id: {:uuid, required: true},
                     slug: {:slug, required: true},
                     state: {{:enum, @guest_states}, required: true},
-                    containers:
-                      {{:list,
-                        {:object,
-                         id: {:string, required: true},
-                         service: {:string, required: true},
-                         state: {:string, required: true}}}, default: []}}
+                    containers: {{:list, ForemanProtocol.Event.container_spec()}, default: []}}
 
   @doc """
   An inventory entry the guest reported, checked: it has to be for the

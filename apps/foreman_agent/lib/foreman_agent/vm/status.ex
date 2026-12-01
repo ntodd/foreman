@@ -19,7 +19,8 @@ defmodule ForemanAgent.VM.Status do
   @doc """
   Every environment with a VM on this box. One whose VM is running gets
   its state and containers from the guest; one whose guest doesn't answer
-  shows as partly running; one whose VM is off is stopped.
+  shows as partly running, with the reason (see `box.inventory`); one
+  whose VM is off is stopped.
   """
   @spec inventory(ForemanAgent.Config.t()) :: {:ok, [map()]}
   def inventory(config) do
@@ -56,7 +57,7 @@ defmodule ForemanAgent.VM.Status do
             with_size(guest_entry(env_id, slug, base, config), VM.boot_size(record))
 
           :unknown ->
-            Map.put(base, :state, "partial")
+            Map.merge(base, %{state: "partial", reason: "vm_unknown"})
 
           {:oom_kill, at} ->
             Map.merge(base, %{state: "stopped", oom_killed_at: at})
@@ -83,11 +84,23 @@ defmodule ForemanAgent.VM.Status do
       {:ok, entries} ->
         case VM.cast_inventory_entry(entries, env_id, slug) do
           {:ok, entry} -> entry
-          :error -> Map.put(base, :state, "partial")
+          :error -> Map.merge(base, %{state: "partial", reason: "guest_invalid"})
         end
 
+      # Timed out, or not connected.
+      {:error, reason} when is_atom(reason) ->
+        Map.merge(base, %{
+          state: "partial",
+          reason: "guest_unreachable",
+          detail: Atom.to_string(reason)
+        })
+
+      # The guest's own error, already cut short and printable.
+      {:error, message} when is_binary(message) and message != "" ->
+        Map.merge(base, %{state: "partial", reason: "guest_error", detail: message})
+
       {:error, _} ->
-        Map.put(base, :state, "partial")
+        Map.merge(base, %{state: "partial", reason: "guest_error"})
     end
   end
 
