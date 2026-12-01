@@ -473,7 +473,7 @@ jobs:
   # GitHub-hosted runner for its Chrome.
   browser:
     if: github.event_name != 'schedule'
-    runs-on: ubuntu-24.04
+    runs-on: crew-4x2
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -493,6 +493,15 @@ jobs:
       - name: Compile the control plane
         working-directory: apps/foreman
         run: mix deps.get && mix compile && mix assets.setup
+      # Google ships no Chrome for Linux on arm64 and Ubuntu's Chromium is a
+      # snap, so the check drives Playwright's headless Chromium build. Crew
+      # runners keep Playwright's browsers in PLAYWRIGHT_BROWSERS_PATH.
+      - name: Install a headless Chromium
+        run: |
+          npx -y playwright@1.65.1 install --with-deps chromium-headless-shell
+          bin=$(find "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" -type f -name chrome-headless-shell | head -n 1)
+          [ -x "$bin" ] || { echo "no chrome-headless-shell"; exit 1; }
+          echo "BROWSER=$bin" >> "$GITHUB_ENV"
       - name: Start the demo control plane
         working-directory: apps/foreman
         run: |
@@ -504,7 +513,7 @@ jobs:
           cat "$RUNNER_TEMP/demo.log"
           exit 1
       - name: Box maintenance
-        run: BROWSER="$(command -v google-chrome)" BROWSER_FLAGS=--no-sandbox OUT="$RUNNER_TEMP/screenshots" node e2e/maintenance.mjs
+        run: BROWSER_FLAGS=--no-sandbox OUT="$RUNNER_TEMP/screenshots" node e2e/maintenance.mjs
       - name: Demo log
         if: failure()
         run: tail -n 200 "$RUNNER_TEMP/demo.log"
