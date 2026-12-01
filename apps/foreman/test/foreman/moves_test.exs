@@ -144,6 +144,28 @@ defmodule Foreman.MovesTest do
       assert Repo.reload!(ctx.env).box_id == ctx.to.id
     end
 
+    # Each box's answer comes in on its own connection, so the two can be
+    # handled at the same moment.
+    test "answers that come in at once still finish the move", ctx do
+      for _ <- 1..8 do
+        env = environment_fixture(user: ctx.user, box: ctx.from, desired_state: "stopped")
+        env = Repo.update!(Ecto.Changeset.change(env, observed_state: "stopped"))
+        {:ok, move} = Moves.start(ctx.scope, env, ctx.to)
+        move_in = sent(ctx.to, "env.move_in")
+        move_out = sent(ctx.from, "env.move_out")
+
+        [
+          Task.async(fn -> ok(ctx.to, move_in, %{"state" => "stopped"}) end),
+          Task.async(fn -> ok(ctx.from, move_out) end)
+        ]
+        |> Task.await_many()
+
+        assert Moves.get!(move.id).state == "moved"
+        assert Repo.reload!(env).box_id == ctx.to.id
+        sent(ctx.from, "env.move_done")
+      end
+    end
+
     test "a failure leaves it where it was, and both boxes are told", ctx do
       {:ok, move} = Moves.start(ctx.scope, ctx.env, ctx.to)
       move_in = sent(ctx.to, "env.move_in")

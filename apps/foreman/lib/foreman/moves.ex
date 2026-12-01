@@ -349,12 +349,17 @@ defmodule Foreman.Moves do
     end
   end
 
+  # Each box answers on its own connection, so both halves can land at
+  # once: each reads the move and adds its side under the lock, or one
+  # would write over the other's and the move would never finish.
   def result(%Operation{action: action, args: %{"move_id" => id}} = op)
       when action in @transfer do
-    case Repo.get(Move, id) do
-      %Move{state: "moving"} = move -> transfer_result(move, op)
-      _ -> :ok
-    end
+    :global.trans({{__MODULE__, id}, self()}, fn ->
+      case Repo.get(Move, id) do
+        %Move{state: "moving"} = move -> transfer_result(move, op)
+        _ -> :ok
+      end
+    end)
   end
 
   def result(_op), do: :ok
