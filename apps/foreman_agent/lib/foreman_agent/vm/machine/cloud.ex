@@ -228,6 +228,61 @@ defmodule ForemanAgent.VM.Machine.Cloud do
     end
   end
 
+  # vmctl starts Cloud Hypervisor with its API socket alone; asked to
+  # receive, it listens on the VM's migrate.sock, where foreman-move
+  # connects. The call lasts as long as the migration, so it runs apart.
+  @impl true
+  def receive(env_id, spec, config) do
+    paths = VM.paths(config, env_id)
+
+    args = [
+      "receive",
+      env_id,
+      Integer.to_string(spec.cpus),
+      Integer.to_string(spec.memory_mb),
+      Integer.to_string(spec.net_slot)
+    ]
+
+    with {:ok, _} <- Helper.request(config, args),
+         :ok <- wait_for(paths.api, 50) do
+      body = %{"receiver_url" => "unix:" <> Path.join(paths.dir, "migrate.sock")}
+
+      Task.start(fn ->
+        case api(config, env_id, :put, "vm.receive-migration",
+               json: body,
+               receive_timeout: :infinity
+             ) do
+          :ok ->
+            :ok
+
+          {:error, reason} ->
+            Logger.warning(
+              "the VM for #{env_id} didn't receive its migration: #{inspect(reason)}"
+            )
+        end
+      end)
+
+      :ok
+    else
+      {:error, message} when is_binary(message) ->
+        {:error, "couldn't get ready for the VM: #{message}"}
+
+      :timeout ->
+        {:error, "the VMM waiting for the VM didn't come up"}
+    end
+  end
+
+  defp wait_for(_path, 0), do: :timeout
+
+  defp wait_for(path, tries) do
+    if File.exists?(path) do
+      :ok
+    else
+      Process.sleep(100)
+      wait_for(path, tries - 1)
+    end
+  end
+
   @impl true
   def reserve(env_id, slot, config) do
     case Helper.reserve(config, env_id, slot) do

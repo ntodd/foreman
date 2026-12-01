@@ -18,6 +18,7 @@
 #   start ENV_ID CPUS MEMORY_MB GUEST_SHA256 AGENT_VERSION [SLOT]
 #   restore ENV_ID CPUS MEMORY_MB
 #   reserve ENV_ID SLOT        (holds a slot for a VM that arrived from another box)
+#   receive ENV_ID CPUS MEMORY_MB SLOT  (a VM about to arrive running from another box)
 #   stop ENV_ID
 #   release ENV_ID
 #
@@ -452,6 +453,34 @@ cmd_reserve() {
   answer "ok reserved fm-vm$2"
 }
 
+# A VM arriving running from another box (a live move): its slot and tap,
+# and Cloud Hypervisor in the VM's usual unit with nothing but its API
+# socket, for the agent to have it receive the migration. Everything else
+# (the disks, the kernel, Landlock and its rules) comes with the VM's
+# config over the migration, which the agent checks before it's let in,
+# the way it checks a snapshot's before a restore.
+cmd_receive() {
+  [ "$#" -eq 4 ] || answer "error receive takes ENV_ID CPUS MEMORY_MB SLOT"
+  uuid_ok "$1" || answer "error bad environment id"
+  check_size "$2" "$3"
+  int_between "$4" 0 16383 || answer "error bad address slot"
+  id=$1 cpus=$2 memory=$3 slot=$4
+  vm=$SRV/vms/$id
+  if [ ! -d "$vm" ] || [ -L "$vm" ]; then answer "error $vm isn't a plain directory"; fi
+  vm_logs_ok "$vm"
+  need_landlock
+  systemctl is-active --quiet "foreman-vm-$id.service" && answer "error the environment's VM is running"
+  ch=$(ch_binary) || answer "error the agent release has no cloud-hypervisor"
+  prepare_pool
+  mkdir -p "$STATE/nets" || answer "error cannot record addresses"
+  claim_or_refuse "$id" "$slot"
+  net_up "$slot"
+  rm -f "$vm/api.sock"
+  run_unit "$id" "$cpus" "$memory" "$vm" "$ch" --api-socket "path=$vm/api.sock" ||
+    answer "error systemd-run failed"
+  answer "ok receiving $tap $guest_ip"
+}
+
 cmd_tap() {
   if [ "$#" -ne 1 ] || ! uuid_ok "$1"; then answer "error tap takes ENV_ID"; fi
   n=$(existing_index "$1") || answer "error the environment has no address"
@@ -521,6 +550,7 @@ dispatch() {
     landlock) need_landlock && answer "ok" ;;
     tap) cmd_tap "$@" ;;
     reserve) cmd_reserve "$@" ;;
+    receive) cmd_receive "$@" ;;
     start) cmd_start "$@" ;;
     restore) cmd_restore "$@" ;;
     stop-adopt)

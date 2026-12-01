@@ -329,13 +329,18 @@ How it moves depends on its state:
 | Stopped | cold | Its data disk and record. The root disk is made again from the new box's guest image. |
 | Suspended, same move group | suspended | Its data and root disks (the root disk as what differs from the guest image) and its snapshot. The new box holds its address slot, so it resumes on the same tap. |
 | Suspended, another box | cold | Its disks; the saved memory stays behind, so it arrives stopped. |
-| Running | cold, stopped first | It stops, moves, and starts again on the new box. |
+| Running, same move group | live | Its disks while it runs, then Cloud Hypervisor's migration of its memory and devices, through `foreman-move`. The destination opens the disks only when the migration's State message arrives, which comes after the source has paused the VM, so `foreman-move` holds State back until a last pass has synced the disks. The VM keeps running; the pause at the switch is that last pass plus the last of the memory. The box it went to checks the VM's config the way it checks a snapshot's before letting it in. |
+| Running, another box | cold, stopped first | It stops, moves, and starts again on the new box. |
+
+A live move that fails before the switch leaves the VM running where it was. After it, the box it was on stops its VM and never resumes it, and the control plane asks the box it went to: if it runs there, the move is done; if not, the environment starts again from its disks on the box it was on, which are as they were at the switch.
+
+The last disk pass reads every allocated block again while the VM is paused, so the pause grows with how much the disks hold: a few seconds for a typical environment. Tracking which blocks change would cut it to well under a second; see [the design](design/environment-moves.md).
 
 A move with its memory needs the environment's address slot free on the new box. A box frees the slot of a VM that leaves once `conntrack` has cleared that address's connections; a box without `conntrack` holds it until it reboots, and a move with memory onto that box fails until then.
 
 A move someone asks for leaves the box it prefers as it was, unless they tick **Make it the box it prefers**: until someone clicks **Move back**, it shows as away. A move Foreman makes by itself marks it to go back on its own (`return_home`).
 
-**Draining** a box (an admin, from its page) cordons it and moves its environments to the boxes that suit them best, two at a time (`Foreman.Placement` for a move puts boxes in the same move group first). An environment no box can take stays, and the page says why. Once nothing is left, it's safe to reboot. **End the drain** lets the box take environments again, and the ones the drain moved come back by themselves. Environments marked to go back return once their box can have them (online, not cordoned or draining, with room): a stopped or suspended one straight away, two at a time onto each box, checked when a box rejoins, is uncordoned or undrained, and every five minutes.
+**Draining** a box (an admin, from its page) cordons it and moves its environments to the boxes that suit them best, two at a time (`Foreman.Placement` for a move puts boxes in the same move group first). An environment no box can take stays, and the page says why. Once nothing is left, it's safe to reboot. **End the drain** lets the box take environments again, and the ones the drain moved come back by themselves. Environments marked to go back return once their box can have them (online, not cordoned or draining, with room): a stopped or suspended one straight away, a running one live once it's been quiet for a while (under 15% of a core over the last quarter hour, or after an hour of waiting), two at a time onto each box, checked when a box rejoins, is uncordoned or undrained, and every five minutes.
 
 ## Networking
 

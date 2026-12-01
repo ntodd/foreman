@@ -39,6 +39,8 @@ defmodule ForemanAgent.VM.Move do
   # -- the box it goes to --------------------------------------------------
 
   @doc "Takes in a VM moving here: `{:ok, %{\"state\" => ...}}` once it's in place."
+  def move_in(%{mode: "live"} = p, log, ctx), do: live_in(p, log, ctx)
+
   def move_in(p, log, ctx) do
     config = ctx.config
     paths = VM.paths(config, p.env_id)
@@ -193,6 +195,8 @@ defmodule ForemanAgent.VM.Move do
   # -- the box it's on -----------------------------------------------------
 
   @doc "Sends a VM on this box to another: `{:ok, %{\"sent\" => true}}`."
+  def move_out(%{mode: "live"} = p, log, ctx), do: live_out(p, log, ctx)
+
   def move_out(p, log, ctx) do
     config = ctx.config
     paths = VM.paths(config, p.env_id)
@@ -340,6 +344,203 @@ defmodule ForemanAgent.VM.Move do
   end
 
   defp stage_dir(config, move_id), do: Path.join(config.vm_root, ".move-" <> move_id)
+
+  # -- live ------------------------------------------------------------------
+
+  # A VM arriving running: its disks come into its own directory (Cloud
+  # Hypervisor opens them there when the migration's State arrives, which
+  # foreman-move holds back until they're synced), a VMM waits for the
+  # migration, and the config the other VMM sends is checked the way a
+  # snapshot's is before a restore: it names what this VM's disks, kernel,
+  # tap and Landlock rules would be here, and nothing else.
+  defp live_in(p, log, ctx) do
+    config = ctx.config
+    paths = VM.paths(config, p.env_id)
+
+    with :ok <- not_here(config, p.env_id, paths),
+         {:ok, slot} <- slot(p),
+         {:ok, base} <- guest_root_disk(config, log),
+         {:ok, agent} <- Image.ensure_agent_disk(config, ctx.runner, log),
+         :ok <- File.mkdir_p(paths.dir),
+         :ok <- File.chmod(paths.dir, 0o700) do
+      spec = live_spec(p, config, agent, slot)
+      want = config_want(paths, config, agent, slot, spec)
+
+      expect = %{
+        move_id: p.move_id,
+        token: p.token,
+        dir: paths.dir,
+        files: [%{name: "data.raw"}, %{name: "root.raw", base: base}, %{name: @record}],
+        mode: "live",
+        extra: %{"live" => %{"migrate_socket" => Path.join(paths.dir, "migrate.sock")}},
+        on_config: &check_config(&1, want)
+      }
+
+      log.("info", "Waiting for #{p.slug} to arrive running#{from(p)}\n")
+
+      # A link left from an earlier stay here would be to a VM that's gone.
+      Links.stop(p.env_id)
+
+      result =
+        with :ok <- Machine.impl(config).receive(p.env_id, spec, config),
+             :ok <-
+               Transfer.impl(config).receive_move(
+                 config,
+                 expect,
+                 progress(log),
+                 config.move_timeout
+               ),
+             :ok <- arrived(p.env_id, config) do
+          File.rm(Path.join(paths.dir, @record))
+
+          booted = %{
+            "agent" => agent.version,
+            "guest" => config.guest_sha256,
+            "cpus" => spec.cpus,
+            "memory_mb" => spec.memory_mb
+          }
+
+          VM.write_meta(config, p.env_id, %{
+            "slug" => p.slug,
+            "guest" => config.guest_sha256,
+            "agent" => agent.version,
+            "cpus" => spec.cpus,
+            "memory_mb" => spec.memory_mb,
+            "booted" => booted,
+            "arrived_by" => p.move_id
+          })
+
+          log.("info", "#{p.slug} is running here\n")
+          {:ok, %{"state" => "running", "vm_size" => Map.take(booted, ["cpus", "memory_mb"])}}
+        end
+
+      case result do
+        {:ok, _} = ok ->
+          ok
+
+        {:error, _} = error ->
+          # Whatever it got, it never runs here.
+          Links.stop(p.env_id)
+          Machine.impl(config).release(p.env_id, config)
+          VM.remove_tree(paths.dir)
+          error
+      end
+    end
+  end
+
+  defp slot(%{net_slot: slot}) when is_integer(slot), do: {:ok, slot}
+  defp slot(_p), do: {:error, "the move didn't say the environment's address slot"}
+
+  defp live_spec(p, config, agent, slot) do
+    limits = Map.get(p, :limits) || %{}
+
+    %{
+      cpus: Map.get(limits, :cpus) || config.vm_cpus,
+      memory_mb: Map.get(limits, :memory_mb) || config.vm_memory_mb,
+      guest: config.guest_sha256,
+      agent_version: agent.version,
+      net_slot: slot
+    }
+  end
+
+  defp config_want(paths, config, agent, slot, spec) do
+    %{
+      dir: paths.dir,
+      guest: Path.join(config.guest_root, config.guest_sha256),
+      agent_disk: agent.path,
+      tap: "fm-vm#{slot}",
+      cpus: round(spec.cpus),
+      memory_mb: spec.memory_mb
+    }
+  end
+
+  defp check_config(%{"vm_config" => %{} = vm_config}, want),
+    do: VM.SnapshotConfig.check(JSON.encode!(vm_config), want)
+
+  defp check_config(_config, _want),
+    do: {:error, "the moving VM's config isn't one Cloud Hypervisor sends"}
+
+  # Running here, and its guest agent answers.
+  defp arrived(env_id, config) do
+    case Links.await(env_id, config, config.vm_boot_timeout) do
+      :ok -> :ok
+      :timeout -> {:error, "the VM arrived, but its guest agent didn't answer"}
+    end
+  end
+
+  defp live_out(p, log, ctx) do
+    config = ctx.config
+    paths = VM.paths(config, p.env_id)
+    machine = Machine.impl(config)
+
+    with {:ok, meta} <- existing(config, p.env_id),
+         :ok <-
+           if(machine.running?(p.env_id, config),
+             do: :ok,
+             else: {:error, "the environment's VM isn't running"}
+           ),
+         :ok <- VM.write_meta(config, p.env_id, Map.put(meta, "moving", p.move_id)),
+         :ok <- write_record(paths, meta) do
+      guest = get_in(meta, ["booted", "guest"]) || meta["guest"]
+
+      plan = %{
+        connect: p.to,
+        move_id: p.move_id,
+        token: p.token,
+        dir: paths.dir,
+        files: [
+          %{name: "data.raw"},
+          %{name: "root.raw", base: Path.join([config.guest_root, guest || "", "root.raw"])},
+          %{name: @record}
+        ],
+        mode: "live",
+        extra: %{
+          "live" => %{
+            "api_socket" => paths.api,
+            "migrate_socket" => Path.join(paths.dir, "migrate-out.sock"),
+            "downtime_ms" => 300
+          }
+        }
+      }
+
+      log.("info", "Moving #{p.slug} to #{p.to}, running\n")
+      result = Transfer.impl(config).send_move(config, plan, progress(log))
+      File.rm(Path.join(paths.dir, @record))
+      live_sent(result, p, log, ctx)
+    end
+  end
+
+  # Gone to the other box: its VMM here exits by itself, and is stopped to
+  # be sure. Lost after the switch, it's stopped too, never resumed: the
+  # control plane asks the other box whether it runs there.
+  defp live_sent(result, p, log, ctx) do
+    config = ctx.config
+    machine = Machine.impl(config)
+
+    case result do
+      {:ok, timing} ->
+        machine.kill(p.env_id, config)
+        log.("info", "Moved; paused #{timing["pause_ms"]} ms at the switch\n")
+        {:ok, Map.merge(%{"sent" => true}, Map.take(timing, ["pause_ms", "final_sync_ms"]))}
+
+      :ok ->
+        machine.kill(p.env_id, config)
+        {:ok, %{"sent" => true}}
+
+      {:error, message, %{"handover" => true}} ->
+        machine.kill(p.env_id, config)
+        clear_moving(config, p.env_id, p.move_id)
+        {:error, message, %{"handover" => true}}
+
+      {:error, message, _} ->
+        clear_moving(config, p.env_id, p.move_id)
+        {:error, message}
+
+      {:error, message} ->
+        clear_moving(config, p.env_id, p.move_id)
+        {:error, message}
+    end
+  end
 
   # At most every few seconds: how much has gone across.
   defp progress(log) do

@@ -365,5 +365,20 @@ expect "says the slot's tap" "tap $env5" "ok fm-vm400"
 expect "refuses another's slot" "reserve $env5 300" "error address slot 300 is another environment's"
 expect "refuses a reservation without a slot" "reserve $env5" "error reserve takes ENV_ID SLOT"
 
+# A VM arriving running from another box: its slot and tap, and Cloud
+# Hypervisor with nothing but its API socket.
+env6=4f5a6b7c-8d9e-4fa0-b1c2-d3e4f5a6b7c8
+mkdir -p "$work/srv/vms/$env6"
+: > "$work/last-run"
+expect "gets a VM's slot and tap ready for it to arrive" "receive $env6 2 2048 500" "ok receiving fm-vm500 10.250.7.210"
+run=$(cat "$work/last-run")
+has "in a unit of its own" "--unit=foreman-vm-$env6"
+has "with its API socket" "path=$work/srv/vms/$env6/api.sock"
+has "sees its own directory" "BindPaths=$work/srv/vms/$env6"
+if grep -qxF -- "--kernel" "$work/last-run"; then fail "a VM receiving a migration boots nothing"; fi
+sed -i.bak "/foreman-vm-$env6/d" "$work/units"
+expect "refuses another's slot" "receive $env6 2 2048 300" "error address slot 300 is another environment's"
+expect "refuses a VM that has no directory" "receive 5a6b7c8d-9e0f-4a1b-c2d3-e4f5a6b7c8d9 2 2048 501" "error .* isn't a plain directory"
+
 [ "$failures" -eq 0 ] || { echo "$failures check(s) failed" >&2; exit 1; }
 echo "all checks passed"

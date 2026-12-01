@@ -72,6 +72,13 @@ defmodule ForemanAgent.VM.Machine do
   @callback reserve(env_id :: String.t(), slot :: non_neg_integer(), Config.t()) ::
               :ok | {:error, String.t()}
 
+  @doc """
+  Gets ready for a VM arriving running from another box (a live move):
+  its address slot (`spec.net_slot`) and tap, and a VMM waiting to
+  receive the migration on `migrate.sock` in the VM's directory.
+  """
+  @callback receive(env_id :: String.t(), spec(), Config.t()) :: :ok | {:error, String.t()}
+
   @doc "Stops the VM and gives back its tap and address."
   @callback release(env_id :: String.t(), Config.t()) :: :ok | {:error, String.t()}
 

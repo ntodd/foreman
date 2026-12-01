@@ -334,6 +334,10 @@ func TestLiveMoveRelaysTheMigrationAndSyncsDisksBeforeState(t *testing.T) {
 	if err := s.run(context.Background()); err != nil {
 		t.Fatalf("send: %v (handover %v)", err, s.handover)
 	}
+	// The switch is timed from State on, final disk sync included.
+	if s.pauseMS < s.finalSyncMS || s.pauseMS < 0 {
+		t.Fatalf("pause %d ms, final sync %d ms", s.pauseMS, s.finalSyncMS)
+	}
 
 	statuses, err := src.wait(t)
 	if err != nil {

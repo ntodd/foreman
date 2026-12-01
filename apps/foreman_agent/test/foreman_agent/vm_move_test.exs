@@ -1,3 +1,19 @@
+defmodule ForemanAgent.VMMoveTest.SourceMachine do
+  @moduledoc false
+  # The box a live move leaves: its VM runs until it's stopped, apart from
+  # the VM the fake machine runs for the box it goes to (the same id).
+  def running?(_env_id, _config), do: :persistent_term.get({__MODULE__, :running}, true)
+
+  def kill(env_id, _config) do
+    :persistent_term.put({__MODULE__, :running}, false)
+
+    if test = :persistent_term.get({__MODULE__, :test}, nil),
+      do: send(test, {:source, :kill, env_id})
+
+    :ok
+  end
+end
+
 defmodule ForemanAgent.VMMoveTest do
   # Moving an environment's VM between two boxes, both in this VM: each
   # box has its own VM directory, and the disks go across through
@@ -34,7 +50,9 @@ defmodule ForemanAgent.VMMoveTest do
         | mode: :host,
           vm_root: Path.join(root, "vms"),
           guest_root: Path.join(root, "guest"),
+          agent_disks: Path.join(root, "agent-disks"),
           secrets_root: Path.join(root, "run"),
+          vm_boot_timeout: 2_000,
           machine: FakeMachine,
           move_transfer: FakeTransfer,
           guest_sha256: sha
@@ -198,7 +216,7 @@ defmodule ForemanAgent.VMMoveTest do
 
     test "a VM that's running isn't sent cold", ctx do
       vm(ctx.from)
-      :ets.insert(FakeMachine, {{:vm, @env}, self()})
+      :ets.insert(FakeMachine, {{:vm, @env}, []})
 
       assert {:error, message} =
                Move.move_out(payload("cold", %{to: "a:1"}), ctx.from_ctx.log, ctx.from_ctx)
@@ -262,6 +280,125 @@ defmodule ForemanAgent.VMMoveTest do
       assert {{:ok, _}, {:error, message}} = move(ctx, "suspended", %{net_slot: 3})
       assert message =~ "guest image"
       refute File.exists?(VM.paths(to, @env).dir)
+    end
+  end
+
+  describe "live" do
+    setup ctx do
+      for config <- [ctx.from, ctx.to] do
+        File.mkdir_p!(config.agent_disks)
+
+        File.write!(
+          Path.join(config.agent_disks, "#{ForemanAgent.Identity.version()}.img"),
+          "disk"
+        )
+      end
+
+      vm(ctx.from)
+      source = ForemanAgent.VMMoveTest.SourceMachine
+      :persistent_term.put({source, :running}, true)
+      :persistent_term.put({source, :test}, self())
+
+      on_exit(fn ->
+        :persistent_term.erase({source, :running})
+        :persistent_term.erase({source, :test})
+        FakeMachine.kill(@env, nil)
+      end)
+
+      from = %{ctx.from | machine: source}
+      %{from: from, from_ctx: %{ctx.from_ctx | config: from}}
+    end
+
+    # The config Cloud Hypervisor would send for this VM on the box it goes
+    # to: its own disks, the guest image's kernel, the tap of its slot.
+    defp vm_config(config, slot, overrides \\ %{}) do
+      paths = VM.paths(config, @env)
+      guest = Path.join(config.guest_root, config.guest_sha256)
+      agent_disk = Path.join(config.agent_disks, "#{ForemanAgent.Identity.version()}.img")
+      tap = "fm-vm#{slot}"
+
+      %{
+        "vm_config" =>
+          Map.merge(
+            %{
+              "cpus" => %{"boot_vcpus" => 2, "max_vcpus" => 2},
+              "memory" => %{"size" => 4096 * 1_048_576},
+              "payload" => %{
+                "kernel" => Path.join(guest, "vmlinuz"),
+                "cmdline" => "console=ttyS0"
+              },
+              "disks" => [
+                %{"path" => paths.root, "image_type" => "Raw"},
+                %{"path" => paths.data, "image_type" => "Raw"},
+                %{"path" => agent_disk, "image_type" => "Raw", "readonly" => true}
+              ],
+              "net" => [%{"tap" => tap}],
+              "rng" => %{"src" => "/dev/urandom"},
+              "serial" => %{"mode" => "File", "file" => paths.serial},
+              "console" => %{"mode" => "Off"},
+              "vsock" => %{"socket" => paths.vsock},
+              "landlock_enable" => true,
+              "landlock_rules" => [
+                %{"path" => paths.dir, "access" => "rw"},
+                %{"path" => guest, "access" => "r"},
+                %{"path" => agent_disk, "access" => "r"},
+                %{"path" => "/dev/net/tun", "access" => "rw"},
+                %{"path" => "/sys/devices/virtual/net/" <> tap, "access" => "r"}
+              ]
+            },
+            overrides
+          ),
+        "common_cpuid" => []
+      }
+    end
+
+    test "it arrives running, and the box it left lets its VM go", ctx do
+      FakeTransfer.next_config(vm_config(ctx.to, 300))
+
+      assert {{:ok, %{"sent" => true, "pause_ms" => _}}, {:ok, %{"state" => "running"} = arrived}} =
+               move(ctx, "live", %{net_slot: 300, limits: %{cpus: 2, memory_mb: 4096}})
+
+      assert arrived["vm_size"] == %{"cpus" => 2, "memory_mb" => 4096}
+      assert_received {:machine, {:receive, %{net_slot: 300, cpus: 2, memory_mb: 4096}}, @env}
+      assert_received {:source, :kill, @env}
+      assert File.read!(VM.paths(ctx.to, @env).data) == "the environment's data"
+
+      assert {:ok, %{"arrived_by" => @move, "booted" => %{"cpus" => 2}}} =
+               VM.read_meta(ctx.to, @env)
+    end
+
+    test "a config that names anything but its own files is turned away", ctx do
+      FakeTransfer.next_config(vm_config(ctx.to, 300, %{"landlock_enable" => false}))
+
+      assert {{:error, sent}, {:error, arrived}} =
+               move(ctx, "live", %{net_slot: 300, limits: %{cpus: 2, memory_mb: 4096}})
+
+      assert arrived =~ "Landlock"
+      assert sent =~ "Landlock"
+      refute File.exists?(VM.paths(ctx.to, @env).dir)
+      assert {:ok, meta} = VM.read_meta(ctx.from, @env)
+      refute Map.has_key?(meta, "moving")
+    end
+
+    test "lost after the switch, the box it left stops its VM and says so", ctx do
+      FakeTransfer.next_config(vm_config(ctx.to, 300))
+      FakeTransfer.fail_after_handover("the other box went away")
+
+      assert {{:error, "the other box went away", %{"handover" => true}}, {:error, _}} =
+               move(ctx, "live", %{net_slot: 300, limits: %{cpus: 2, memory_mb: 4096}})
+
+      assert_received {:source, :kill, @env}
+      assert {:ok, meta} = VM.read_meta(ctx.from, @env)
+      refute Map.has_key?(meta, "moving")
+    end
+
+    test "it has to be running", ctx do
+      :persistent_term.put({ForemanAgent.VMMoveTest.SourceMachine, :running}, false)
+
+      assert {:error, message} =
+               Move.move_out(payload("live", %{to: "a:1"}), ctx.from_ctx.log, ctx.from_ctx)
+
+      assert message =~ "isn't running"
     end
   end
 end

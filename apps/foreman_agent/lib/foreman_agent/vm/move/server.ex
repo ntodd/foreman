@@ -22,8 +22,10 @@ defmodule ForemanAgent.VM.Move.Server do
 
   @doc "Registers `expect` and waits for its move to arrive (see `ForemanAgent.VM.Move.Transfer`)."
   def receive_move(config, expect, progress, timeout) do
+    on_config = Map.get(expect, :on_config, fn _ -> {:error, "this move takes no VM config"} end)
+
     case GenServer.call(__MODULE__, {:expect, config, expect, self()}) do
-      :ok -> await(expect.move_id, progress, timeout, config)
+      :ok -> await(expect.move_id, {progress, on_config}, timeout, config)
       {:error, _} = error -> error
     end
   end
@@ -36,12 +38,12 @@ defmodule ForemanAgent.VM.Move.Server do
   @doc "Answers a moving VM's config (live moves): whether it may go on."
   def verdict(move_id, verdict), do: GenServer.cast(__MODULE__, {:verdict, move_id, verdict})
 
-  defp await(move_id, progress, timeout, config) do
+  defp await(move_id, {progress, on_config} = callbacks, timeout, config) do
     receive do
       {:move_event, ^move_id, %{"event" => "progress", "bytes" => bytes}}
       when is_integer(bytes) ->
         progress.(bytes)
-        await(move_id, progress, timeout, config)
+        await(move_id, callbacks, timeout, config)
 
       {:move_event, ^move_id, %{"event" => "received"}} ->
         :ok
@@ -49,12 +51,18 @@ defmodule ForemanAgent.VM.Move.Server do
       {:move_event, ^move_id, %{"event" => "failed"} = event} ->
         {:error, event["reason"] || "the move failed"}
 
+      # A live move's VM config, which has to be this VM's before the
+      # migration goes on.
       {:move_event, ^move_id, %{"event" => "config"} = event} ->
-        send(self(), {:move_config, move_id, event["json"]})
-        await(move_id, progress, timeout, config)
+        case on_config.(event["json"]) do
+          :ok -> verdict(move_id, %{"ok" => true})
+          {:error, reason} -> verdict(move_id, %{"ok" => false, "reason" => reason})
+        end
+
+        await(move_id, callbacks, timeout, config)
 
       {:move_event, ^move_id, _other} ->
-        await(move_id, progress, timeout, config)
+        await(move_id, callbacks, timeout, config)
     after
       timeout ->
         cancel(config, move_id)

@@ -67,6 +67,12 @@ type sender struct {
 	// handover is set once State may have reached the destination: from
 	// then on the source VM must not be resumed.
 	handover bool
+
+	// How long the switch took in a live move: from State reaching this
+	// process (the VM is paused by then) to the destination's answer to
+	// Complete, and the final disk sync within it.
+	pauseMS     int64
+	finalSyncMS int64
 }
 
 func newSender(cfg SendConfig, emit func(Event), logf func(string, ...any)) (*sender, error) {
@@ -437,6 +443,7 @@ func (s *sender) runLive(ctx context.Context) error {
 	}
 
 	var m chMachine
+	var stateAt time.Time
 	hooks := relayHooks{
 		before: func(req chRequest, _ []byte) error {
 			switch req.cmd {
@@ -447,9 +454,11 @@ func (s *sender) runLive(ctx context.Context) error {
 			case cmdState:
 				// The VM is paused and its disks are let go of: last
 				// chance to bring them up to date.
+				stateAt = time.Now()
 				if err := s.diskPass(ctx, phaseFinalSync); err != nil {
 					return err
 				}
+				s.finalSyncMS = time.Since(stateAt).Milliseconds()
 				s.handover = true
 			}
 			return nil
@@ -500,6 +509,9 @@ func (s *sender) runLive(ctx context.Context) error {
 			return fmt.Errorf("the destination VMM refused %s", cmdName(req.cmd))
 		}
 		if req.completes() {
+			if !stateAt.IsZero() {
+				s.pauseMS = time.Since(stateAt).Milliseconds()
+			}
 			return nil
 		}
 	}

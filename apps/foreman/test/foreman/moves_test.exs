@@ -337,6 +337,92 @@ defmodule Foreman.MovesTest do
     end
   end
 
+  describe "a running environment in the same move group" do
+    setup ctx do
+      env =
+        ctx.env
+        |> Ecto.Changeset.change(
+          desired_state: "running",
+          observed_state: "running",
+          vm_size: %{"cpus" => 2, "memory_mb" => 4096}
+        )
+        |> Repo.update!()
+
+      %{env: env}
+    end
+
+    test "moves live, without stopping", ctx do
+      {:ok, move} = Moves.start(ctx.scope, ctx.env, ctx.to)
+      assert {move.mode, move.state, move.start_after} == {"live", "moving", false}
+
+      move_in = sent(ctx.to, "env.move_in")
+      assert move_in.payload.mode == "live"
+      assert move_in.payload.limits == %{cpus: 2, memory_mb: 4096}
+      refute_received {:dispatch, _, %Command{type: "env.stop"}}
+
+      ok(ctx.from, sent(ctx.from, "env.move_out"), %{"sent" => true, "pause_ms" => 820})
+
+      ok(ctx.to, move_in, %{
+        "state" => "running",
+        "vm_size" => %{"cpus" => 2, "memory_mb" => 4096}
+      })
+
+      env = Repo.reload!(ctx.env)
+      assert {env.box_id, env.observed_state} == {ctx.to.id, "running"}
+      # The new box keeps the environment's files too, for its next boot.
+      assert sent(ctx.to, "env.secrets.write")
+    end
+
+    test "a failure before the switch leaves it running where it was", ctx do
+      {:ok, move} = Moves.start(ctx.scope, ctx.env, ctx.to)
+      _ = sent(ctx.to, "env.move_in")
+
+      report(ctx.from, sent(ctx.from, "env.move_out"), %{
+        status: "error",
+        error: "the memory didn't converge",
+        result: %{"handover" => false}
+      })
+
+      assert Moves.get!(move.id).state == "failed"
+      assert %{observed_state: "running", box_id: id} = Repo.reload!(ctx.env)
+      assert id == ctx.from.id
+    end
+
+    test "after the switch, the box it went to decides", ctx do
+      {:ok, move} = Moves.start(ctx.scope, ctx.env, ctx.to)
+      move_in = sent(ctx.to, "env.move_in")
+
+      report(ctx.from, sent(ctx.from, "env.move_out"), %{
+        status: "error",
+        error: "lost the other box after the switch",
+        result: %{"handover" => true}
+      })
+
+      assert Moves.get!(move.id).state == "moving"
+      ok(ctx.to, move_in, %{"state" => "running"})
+      assert Repo.reload!(ctx.env).box_id == ctx.to.id
+    end
+
+    test "after the switch, if neither runs it, it starts again from its disks", ctx do
+      {:ok, move} = Moves.start(ctx.scope, ctx.env, ctx.to)
+      move_in = sent(ctx.to, "env.move_in")
+
+      report(ctx.from, sent(ctx.from, "env.move_out"), %{
+        status: "error",
+        error: "lost the other box after the switch",
+        result: %{"handover" => true}
+      })
+
+      report(ctx.to, move_in, %{status: "error", error: "the VM didn't come up"})
+
+      assert Moves.get!(move.id).state == "failed"
+      env = Repo.reload!(ctx.env)
+      assert {env.box_id, env.observed_state} == {ctx.from.id, "stopped"}
+      assert env.status_message =~ "starts again from its disks"
+      assert sent(ctx.from, "env.secrets.write")
+    end
+  end
+
   describe "preference" do
     test "a move someone asks for leaves its preference, unless asked to change it", ctx do
       {:ok, _} = Moves.start(ctx.scope, ctx.env, ctx.to)

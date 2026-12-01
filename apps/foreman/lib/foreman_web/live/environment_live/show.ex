@@ -185,6 +185,9 @@ defmodule ForemanWeb.EnvironmentLive.Show do
       {"suspended", _} ->
         {:ok, "Leaves its saved memory behind, so it arrives stopped."}
 
+      {"running", :live} ->
+        {:ok, "Keeps running. It pauses for a few seconds while it switches boxes."}
+
       {state, _} when state in ["running", "partial"] ->
         {:ok, "Stops, moves, then starts again there."}
 
