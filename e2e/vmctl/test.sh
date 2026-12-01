@@ -46,6 +46,7 @@ case "$tool \$1 \$2" in
   "systemctl list-units --all") grep -F "unit \$6" "$work/units" || true ;;
   "ip tuntap add") echo "tap \$4" >> "$work/taps" ;;
   "systemctl is-active --quiet") grep -q "^unit \$3\$" "$work/units" 2>/dev/null ;;
+  "systemctl set-property --runtime") [ ! -f "$work/fail-set-property" ] ;;
   *) exit 0 ;;
 esac
 STUB
@@ -117,7 +118,7 @@ check "failed locks never touch networking or units" test ! -e "$work/calls"
 check "failed locks never launch a unit" test ! -e "$work/last-run"
 
 # -- refusals --------------------------------------------------------------
-expect "says its version" "version" "ok 5"
+expect "says its version" "version" "ok 6"
 nonce=0123456789abcdef0123456789abcdef
 stage=$work/srv/vms/.adopt-$nonce
 expect "refuses a published VM id as an adoption stage" "adopt $env1 $env1 $guest" "error invalid adoption stage"
@@ -230,6 +231,24 @@ expect "says which tap a VM has" "tap $env1" "ok fm-vm0"
 expect "says when a VM has no tap" "tap $env2" "error the environment has no address"
 expect "refuses a tap request without an id" "tap not-an-id" "error tap takes ENV_ID"
 expect "a VM that's running isn't started twice" "start $env1 2 2048 $guest 1.2.3" "ok running"
+
+# -- its memory limit while it's saved --------------------------------------
+# Cloud Hypervisor writes a suspended VM's memory through the page cache,
+# which counts against the VM's unit: room for all of it, until it's done.
+expect "makes room for a VM's snapshot" "limit $env1 2048 saving" "ok 4608"
+check "raises its unit's limit for now" grep -Fxq \
+  "systemctl set-property --runtime foreman-vm-$env1.service MemoryMax=4608M" "$work/calls"
+expect "and puts it back" "limit $env1 2048" "ok 2560"
+check "to what it started with" grep -Fxq \
+  "systemctl set-property --runtime foreman-vm-$env1.service MemoryMax=2560M" "$work/calls"
+expect "won't limit a VM that isn't running" "limit $env2 1024 saving" "error the environment's VM isn't running"
+expect "refuses an unknown limit" "limit $env1 2048 lots" "error limit takes ENV_ID MEMORY_MB \\[saving\\]"
+expect "refuses a limit without an id" "limit not-an-id 2048" "error limit takes ENV_ID MEMORY_MB \\[saving\\]"
+expect "refuses too little memory for one" "limit $env1 100" "error bad memory size"
+expect "refuses more memory than the box has" "limit $env1 8193 saving" "error requested memory exceeds host capacity"
+touch "$work/fail-set-property"
+expect "says when systemd won't change the limit" "limit $env1 2048 saving" "error could not set the VM's memory limit"
+rm "$work/fail-set-property"
 printf 'nameserver 100.100.100.100\n' > "$work/resolv.conf"
 check "a VM uses the hypervisor's default THP setting" grep -Fxq 'size=2048M' "$work/last-run"
 export FOREMAN_VM_THP=0

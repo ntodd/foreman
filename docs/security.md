@@ -151,7 +151,8 @@ the box.
   `foreman.slice`, as the agent's user with the `kvm` group: no
   capabilities, `NoNewPrivileges`, a read-only system apart from the VM's
   directory, `/dev/kvm` and `/dev/net/tun` as its only devices, and
-  limits on CPU, memory (the guest's plus 512 MB, no swap) and tasks.
+  limits on CPU, memory (the guest's plus 512 MB, no swap; twice the
+  guest's plus 512 MB while it's saved to disk) and tasks.
   Cloud Hypervisor puts a seccomp filter on every thread, and Landlock
   keeps it to the VM's directory, the guest image, the agent disk and
   its tap. A box whose kernel can't apply Landlock (Linux 6.2 or later,
