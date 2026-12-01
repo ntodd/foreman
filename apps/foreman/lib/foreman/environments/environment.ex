@@ -18,6 +18,10 @@ defmodule Foreman.Environments.Environment do
     belongs_to :repo, Foreman.Repos.Repo
     belongs_to :user, Foreman.Accounts.User
     belongs_to :box, Foreman.Boxes.Box
+    # Where it should live: nil is Auto. When it's somewhere else, it's
+    # away; return_home says Foreman moves it back by itself once it can.
+    belongs_to :preferred_box, Foreman.Boxes.Box
+    field :return_home, :boolean, default: false
     field :branch, :string
     field :desired_authority, :map
     field :desired_state, :string, default: "running"
@@ -88,6 +92,8 @@ defmodule Foreman.Environments.Environment do
       :repo_id,
       :user_id,
       :box_id,
+      :preferred_box_id,
+      :return_home,
       :branch,
       :api_grant_id,
       :expiry_at,
@@ -179,6 +185,13 @@ defmodule Foreman.Environments.Environment do
     |> validate_inclusion(:desired_state, @desired)
     |> validate_inclusion(:observed_state, @observed)
   end
+
+  @doc "Whether it's on a box other than the one it prefers."
+  def away?(%__MODULE__{preferred_box_id: nil}), do: false
+  def away?(%__MODULE__{preferred_box_id: preferred, box_id: box}), do: preferred != box
+
+  @doc "Changes where it should live, and whether Foreman takes it back there by itself."
+  def preference_changeset(env, attrs), do: cast(env, attrs, [:preferred_box_id, :return_home])
 
   def live?(%__MODULE__{destroyed_at: nil}), do: true
   def live?(_), do: false

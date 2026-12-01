@@ -1,7 +1,8 @@
-// Browser checks for box maintenance, against the demo control plane with
-// stand-in agents that answer (e2e/demo.exs with DEMO_AGENTS=answer): a
-// box rebooted with its environments suspended first, through the box
-// page, the way an admin does it. Screenshots go to OUT (tmp/e2e/maintenance).
+// Browser checks for placement and box maintenance, against the demo
+// control plane with stand-in agents that answer (e2e/demo.exs with
+// DEMO_AGENTS=answer): a new environment that Auto places, and a box
+// rebooted with its environments suspended first, through the pages, the
+// way people do it. Screenshots go to OUT (tmp/e2e/maintenance).
 // Exits non-zero on a failure.
 //
 //   cd apps/foreman && DEMO_AGENTS=answer PORT=4100 mix run --no-start ../../e2e/demo.exs &
@@ -28,6 +29,19 @@ const states = () => browser.evaluate(`Object.fromEntries([...document.querySele
 try {
   step = "sign in"
   await browser.goto(`${base}/dev/sign-in/mona`)
+
+  step = "a new environment placed by Auto"
+  await browser.goto(`${base}/environments/new`)
+  await browser.fill("#new-environment select[name='environment[box_id]']", "auto")
+  await browser.waitFor(`document.querySelector("#auto-pick") !== null`, 10000)
+  const pick = await text("#auto-pick")
+  const picked = pick.match(/goes on ([a-z0-9-]+):/)?.[1]
+  if (!picked) throw new Error(`Auto didn't name a box: ${pick}`)
+  await browser.screenshot(`${out}/new-auto.png`, { fullPage: false })
+  await browser.clickText("#new-environment button[type='submit']", "Create")
+  await browser.waitFor(`location.pathname.startsWith("/environments/") && location.pathname !== "/environments/new"`, 15000)
+  await browser.waitFor(`[...document.querySelectorAll("a[href^='/boxes/']")].some(a => a.textContent.trim() === ${JSON.stringify(picked)})`, 15000)
+  await browser.waitFor(`document.querySelector("#away") === null`)
 
   step = "find the box"
   await browser.goto(`${base}/boxes`)

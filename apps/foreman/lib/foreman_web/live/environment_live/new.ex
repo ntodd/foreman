@@ -4,7 +4,7 @@ defmodule ForemanWeb.EnvironmentLive.New do
 
   import ForemanWeb.ForemanComponents
 
-  alias Foreman.{Boxes, Capacity, Environments, GitHub, Repos}
+  alias Foreman.{Boxes, Capacity, Environments, GitHub, Placement, Repos}
 
   @impl true
   def mount(params, _session, socket) do
@@ -54,26 +54,51 @@ defmodule ForemanWeb.EnvironmentLive.New do
     |> Map.fetch!(:id)
   end
 
+  # Where it would go: the box it prefers, or (Auto, or one that can't
+  # take it) the box Auto picks. The placement notices are that box's.
   defp assign_form(socket, params) do
     repo = Enum.find(socket.assigns.repos, &(&1.id == params["repo_id"]))
-    box = Enum.find(socket.assigns.boxes, &(&1.id == params["box_id"]))
+    preferred = Enum.find(socket.assigns.boxes, &(&1.id == params["box_id"]))
+    limits = Environments.placement_limits(params)
+    branch = blank(params["branch"]) || (repo && repo.default_branch)
+    user = socket.assigns.current_scope.user
+
+    {box, auto, elsewhere} = destination(user, repo, preferred, limits, branch)
 
     placement =
-      if repo && box do
-        Capacity.check_placement(
-          box,
-          Environments.live_for_box(box.id),
-          repo,
-          Environments.placement_limits(params)
-        )
-      end
+      if repo && box,
+        do: Capacity.check_placement(box, Environments.live_for_box(box.id), repo, limits)
 
     socket
     |> assign(:form, to_form(params, as: :environment))
     |> assign(:repo, repo)
     |> assign(:box, box)
+    |> assign(:auto, auto)
+    |> assign(:elsewhere, elsewhere)
     |> assign(:placement, placement)
   end
+
+  # {box, Auto's pick or nil, %{from, why, to} when it can't go where it prefers}
+  defp destination(_user, nil, preferred, _limits, _branch), do: {preferred, nil, nil}
+
+  defp destination(user, repo, nil, limits, branch) do
+    case Placement.pick(user, repo, limits, branch) do
+      {:ok, box, reason} -> {box, {:ok, box, reason}, nil}
+      {:error, message} -> {nil, {:error, message}, nil}
+    end
+  end
+
+  defp destination(user, repo, preferred, limits, branch) do
+    with {:no, why} <- Placement.can_take(preferred, repo, limits),
+         {:ok, box, _} <- Placement.pick(user, repo, limits, branch, except: [preferred.id]) do
+      {box, nil, %{from: preferred, why: why, to: box}}
+    else
+      _ -> {preferred, nil, nil}
+    end
+  end
+
+  defp blank(value) when value in [nil, ""], do: nil
+  defp blank(value), do: value
 
   defp load_branches(%{assigns: %{repo: nil}} = socket), do: assign(socket, :branches, [])
 
@@ -133,10 +158,13 @@ defmodule ForemanWeb.EnvironmentLive.New do
   end
 
   defp box_options(boxes) do
-    Enum.map(boxes, fn box ->
-      label = if Boxes.online?(box.id), do: box.name, else: "#{box.name} (offline)"
-      {label, box.id}
-    end)
+    [
+      {"Auto: whichever box suits it best", "auto"}
+      | Enum.map(boxes, fn box ->
+          label = if Boxes.online?(box.id), do: box.name, else: "#{box.name} (offline)"
+          {label, box.id}
+        end)
+    ]
   end
 
   @impl true
@@ -230,7 +258,17 @@ defmodule ForemanWeb.EnvironmentLive.New do
               <p class="mt-1.5 text-xs text-ink-3">Leave empty for the default branch.</p>
             </div>
 
-            <.input field={@form[:box_id]} type="select" label="Box" options={box_options(@boxes)} />
+            <div>
+              <.input
+                field={@form[:box_id]}
+                type="select"
+                label="Box preference"
+                options={box_options(@boxes)}
+              />
+              <p class="mt-1.5 text-xs text-ink-3">
+                Where it should live. If that box can't take it, it goes on another one for now.
+              </p>
+            </div>
           </div>
         </.panel>
 
@@ -265,6 +303,15 @@ defmodule ForemanWeb.EnvironmentLive.New do
           </div>
         </details>
 
+        <.callout :if={match?({:ok, _, _}, @auto)} kind="info" id="auto-pick">
+          It goes on {elem(@auto, 1).name}: {elem(@auto, 2)}.
+        </.callout>
+        <.callout :if={match?({:error, _}, @auto)} kind="danger" id="auto-none">
+          {elem(@auto, 1)}
+        </.callout>
+        <.callout :if={@elsewhere} kind="info" id="placed-elsewhere">
+          {@elsewhere.from.name} {@elsewhere.why}, so it goes on {@elsewhere.to.name} for now. It still prefers {@elsewhere.from.name}, and shows as away until it's back there.
+        </.callout>
         <.callout :if={match?({:contention, _}, @placement)} kind="info" id="placement-contention">
           {elem(@placement, 1)}. Foreman will place it anyway; this box allows overcommit.
         </.callout>

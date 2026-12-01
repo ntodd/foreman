@@ -198,6 +198,28 @@ defmodule Foreman.Capacity do
     placement(box, envs, repo, cold_size(env, repo, box))
   end
 
+  @doc """
+  What's left of the box once a new environment of `repo` (with optional
+  limits) is on it: CPUs and memory (MB) of capacity not yet provisioned,
+  and what the environment takes. What Auto placement ranks boxes by.
+  """
+  def room_after(%Box{} = box, envs, repo, limits \\ %{}) do
+    env = %Environment{
+      id: "new",
+      cpu_limit: limits[:cpu_limit],
+      memory_limit_mb: limits[:memory_limit_mb]
+    }
+
+    want = cold_size(env, repo, box)
+    summary = box_summary(box, envs)
+
+    %{
+      cpus: summary.cpus - summary.provisioned_cpus - want.cpus,
+      memory_mb: summary.memory_mb - summary.provisioned_memory_mb - want.memory_mb,
+      want: want
+    }
+  end
+
   def check_start(env, envs) do
     placement(
       env.box,

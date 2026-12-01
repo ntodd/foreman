@@ -110,4 +110,78 @@ defmodule ForemanWeb.EnvironmentNewTest do
 
     assert html =~ repo.devcontainer_path
   end
+
+  describe "box preference" do
+    test "is labelled as a preference, with Auto first", %{conn: conn, user: user} do
+      online(box_fixture(owner_user_id: user.id, name: "zeta"))
+      {:ok, view, _html} = live(conn, ~p"/environments/new")
+
+      assert has_element?(view, "label", "Box preference")
+
+      assert view
+             |> element("#new-environment select[name='environment[box_id]'] option:first-child")
+             |> render() =~ "Auto"
+    end
+
+    test "Auto says where it will go, and why", %{conn: conn, user: user} do
+      online(
+        box_fixture(
+          owner_user_id: user.id,
+          name: "small",
+          capacity: %{"cpus" => 8, "memory_mb" => 8192}
+        )
+      )
+
+      online(
+        box_fixture(
+          owner_user_id: user.id,
+          name: "large",
+          capacity: %{"cpus" => 8, "memory_mb" => 131_072}
+        )
+      )
+
+      {:ok, view, _html} = live(conn, ~p"/environments/new")
+      view |> form("#new-environment", environment: %{box_id: "auto"}) |> render_change()
+
+      assert has_element?(view, "#auto-pick", "large")
+      assert has_element?(view, "#auto-pick", "memory")
+    end
+
+    test "a preferred box that can't take it says where it goes instead", %{
+      conn: conn,
+      user: user,
+      repo: repo
+    } do
+      home = box_fixture(owner_user_id: user.id, name: "home")
+      online(box_fixture(owner_user_id: user.id, name: "spare"))
+
+      {:ok, view, _html} = live(conn, ~p"/environments/new")
+      view |> form("#new-environment", environment: %{box_id: home.id}) |> render_change()
+      assert has_element?(view, "#placed-elsewhere", "home is offline")
+      assert has_element?(view, "#placed-elsewhere", "spare")
+
+      view
+      |> form("#new-environment", environment: %{repo_id: repo.id, box_id: home.id})
+      |> render_submit()
+
+      env = Foreman.Repo.one!(Foreman.Environments.Environment)
+      assert env.preferred_box_id == home.id
+    end
+
+    test "an environment away from its box says so", %{conn: conn, user: user} do
+      home = box_fixture(owner_user_id: user.id, name: "home")
+      spare = online(box_fixture(owner_user_id: user.id, name: "spare"))
+
+      env =
+        environment_fixture(user: user, box: spare)
+        |> Ecto.Changeset.change(preferred_box_id: home.id, return_home: true)
+        |> Foreman.Repo.update!()
+
+      {:ok, view, _html} = live(conn, ~p"/environments/#{env.id}")
+      assert has_element?(view, "#away", "Away from home")
+
+      {:ok, view, _html} = live(conn, ~p"/boxes/#{home.id}")
+      assert has_element?(view, "#away-from-box", env.slug)
+    end
+  end
 end

@@ -37,7 +37,7 @@ defmodule Foreman.Environments do
 
   require Logger
 
-  @preloads [:box, :user, repo: :owner]
+  @preloads [:box, :preferred_box, :user, repo: :owner]
   @up ~w(create rebuild pull_rebuild start restart_affected restart_all)
   @lifecycle @up ++ ~w(stop suspend destroy)
 
@@ -84,6 +84,16 @@ defmodule Foreman.Environments do
     |> Repo.all()
   end
 
+  @doc "Live environments that prefer the box but are on another one."
+  def away_from_box(box_id) do
+    Repo.all(
+      from e in Environment,
+        where: e.preferred_box_id == ^box_id and e.box_id != ^box_id and is_nil(e.destroyed_at),
+        order_by: [asc: e.slug],
+        preload: ^@preloads
+    )
+  end
+
   @doc "The box's live environments, id => slug."
   def live_slugs_for_box(box_id) do
     Repo.all(
@@ -122,9 +132,11 @@ defmodule Foreman.Environments do
     attrs = Map.new(attrs, fn {k, v} -> {to_string(k), v} end)
 
     with {:ok, repo} <- fetch_repo(attrs["repo_id"]),
-         {:ok, box} <- fetch_box(scope, attrs["box_id"]),
+         {:ok, preferred} <- fetch_preference(scope, attrs["box_id"]),
+         {:ok, box, away?} <- place(scope, repo, preferred, attrs),
          :ok <- check_vm(box),
-         {:ok, env} <- reserve_creation(scope, repo, box, attrs) do
+         placement = %{preferred: preferred, away: away?},
+         {:ok, env} <- reserve_creation(scope, repo, box, attrs, placement) do
       Audit.log(scope, "environment.create", env, %{
         "slug" => env.slug,
         "repo" => repo.full_name,
@@ -145,16 +157,66 @@ defmodule Foreman.Environments do
     }
   end
 
-  defp reserve_creation(scope, repo, box, attrs) do
+  @doc """
+  Where a new environment of `repo` goes for a box preference
+  (`preferred`, nil for Auto): `{:ok, box, away?}`. A box that can take
+  it is used; when the preferred one can't, Auto's pick of the others is,
+  and the environment is away from the box it prefers. A preferred box
+  that's only offline, with no other box to go to, is used anyway: the
+  create waits for it, as it always has.
+  """
+  def place(%Scope{} = scope, repo, preferred, attrs) do
+    limits = placement_limits(attrs)
+    branch = blank(attrs["branch"]) || repo.default_branch
+
+    case preferred do
+      nil ->
+        with {:ok, box, _reason} <- Foreman.Placement.pick(scope.user, repo, limits, branch),
+             do: {:ok, box, false}
+
+      %Box{} = box ->
+        case Foreman.Placement.can_take(box, repo, limits) do
+          :ok -> {:ok, box, false}
+          {:no, why} -> place_elsewhere(scope, repo, box, why, limits, branch)
+        end
+    end
+  end
+
+  defp place_elsewhere(scope, repo, preferred, why, limits, branch) do
+    case Foreman.Placement.pick(scope.user, repo, limits, branch, except: [preferred.id]) do
+      {:ok, box, _reason} ->
+        {:ok, box, true}
+
+      {:error, _} ->
+        if Foreman.Boxes.online?(preferred.id),
+          do: {:error, "#{preferred.name} #{why}, and no other box can take it"},
+          else: {:ok, preferred, false}
+    end
+  end
+
+  defp reserve_creation(scope, repo, box, attrs, placement) do
     limits = placement_limits(attrs)
 
     branch = blank(attrs["branch"]) || repo.default_branch
     confirmed? = attrs["confirm"] in ["true", true]
     names = Foreman.Tailscale.taken_names()
 
+    preference = %{
+      preferred_box_id: placement.preferred && placement.preferred.id,
+      return_home: placement.away
+    }
+
     with_box_lock(box.id, fn locked ->
       with :ok <- check_placement(locked, repo, limits, confirmed?),
-           {:ok, env} <- insert_environment(scope.user, repo, locked, branch, limits, names) do
+           {:ok, env} <-
+             insert_environment(
+               scope.user,
+               repo,
+               locked,
+               branch,
+               Map.merge(limits, preference),
+               names
+             ) do
         queue_operation(env, "create", %{}, scope.user)
         {:ok, env}
       end
@@ -184,19 +246,21 @@ defmodule Foreman.Environments do
 
   defp fetch_repo(_), do: {:error, "pick a repo"}
 
-  defp fetch_box(scope, id) when is_binary(id) do
-    case Repo.get(Box, id) do
-      %Box{} = box ->
-        if Box.usable_by?(box, scope.user),
-          do: {:ok, box},
-          else: {:error, "you can't use that box"}
+  # A box id, or Auto ("auto", or nothing): {:ok, box} or {:ok, nil}.
+  defp fetch_preference(_scope, auto) when auto in [nil, "", "auto"], do: {:ok, nil}
 
-      nil ->
-        {:error, "pick a box"}
+  defp fetch_preference(scope, id) when is_binary(id) do
+    with {:ok, id} <- Ecto.UUID.cast(id),
+         %Box{} = box <- Repo.get(Box, id) do
+      if Box.usable_by?(box, scope.user),
+        do: {:ok, box},
+        else: {:error, "you can't use that box"}
+    else
+      _ -> {:error, "pick a box"}
     end
   end
 
-  defp fetch_box(_, _), do: {:error, "pick a box"}
+  defp fetch_preference(_, _), do: {:error, "pick a box"}
 
   # Every environment runs in a VM of its own; a box that can't run them
   # gets none.
@@ -230,6 +294,7 @@ defmodule Foreman.Environments do
           repo_id: repo.id,
           user_id: user.id,
           box_id: box.id,
+          preferred_box_id: Map.get(limits, :preferred_box_id, box.id),
           branch: branch
         })
       )

@@ -86,6 +86,10 @@ defmodule ForemanWeb.BoxLive.Show do
     |> assign(:box, box)
     |> assign(:online, Boxes.online?(box.id))
     |> assign(:envs, visible)
+    |> assign(
+      :away,
+      Enum.filter(Environments.away_from_box(box.id), &(admin? or &1.user_id == scope.user.id))
+    )
     |> assign(:summary, Capacity.box_summary(box, envs))
     |> assign(:ops, if(admin?, do: Operations.recent_box_operations(box.id, 10), else: []))
     |> assign(:orphans, if(admin?, do: Environments.orphans(box.id), else: []))
@@ -476,6 +480,20 @@ defmodule ForemanWeb.BoxLive.Show do
               </table>
             </div>
             <p :if={@envs == []} class="px-5 py-6 text-sm text-ink-3">No environments on this box.</p>
+          </.panel>
+
+          <.panel :if={@away != []} title="Away from this box" id="away-from-box" padded={false}>
+            <ul class="divide-y divide-line">
+              <li :for={env <- @away} class="flex items-center justify-between gap-3 px-5 py-2.5">
+                <.link
+                  navigate={~p"/environments/#{env.id}"}
+                  class="font-mono text-sm text-ink hover:underline"
+                >
+                  {env.slug}
+                </.link>
+                <span class="text-xs text-ink-3">on {env.box.name}</span>
+              </li>
+            </ul>
           </.panel>
 
           <.callout :if={@orphans != []} kind="warning" id="orphans">

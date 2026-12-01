@@ -522,6 +522,9 @@ defmodule ForemanWeb.EnvironmentLive.Show do
             <.branch_sync :if={@sync} sync={@sync} branch={@env.branch} />
             <span class="text-ink-3">·</span>
             <.link navigate={~p"/boxes/#{@env.box.id}"} class="hover:text-ink">{@env.box.name}</.link>
+            <.badge :if={Environment.away?(@env)} id="away" size="sm" color="amber">
+              Away from {@env.preferred_box.name}
+            </.badge>
             <.badge :if={not @online} size="sm">Box offline</.badge>
           </span>
         </:subtitle>
