@@ -401,7 +401,11 @@ defmodule Foreman.Boxes do
         )
         |> Repo.update!()
 
-      if boot_id, do: finish_restarts(box.id, boot_id)
+      if boot_id do
+        finish_restarts(box.id, boot_id)
+        Foreman.Boxes.Reboots.booted(box.id, boot_id)
+      end
+
       broadcast(box, :updated)
       if newly?, do: Foreman.Activity.box_reboot_required(box)
     end

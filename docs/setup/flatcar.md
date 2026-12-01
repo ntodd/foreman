@@ -319,8 +319,10 @@ Foreman doesn't remove its node; remove it in the admin console.
   and with it Cloud Hypervisor and the guest image environment VMs boot.
 
 A flagged update shows as **This box needs a reboot** on the box's page,
-with **Reboot now**. Environments stop for the reboot and come back once
-the agent rejoins. Nothing reboots the box on its own. If the new
+with **Reboot now**. Running environments can be suspended first, so they
+resume where they left off once the box is back; otherwise they stop for
+the reboot and start again once the agent rejoins (see
+[Upgrading](upgrading.md)). Nothing reboots the box on its own. If the new
 partition doesn't boot, Flatcar goes back to the old one.
 
 ## Performance

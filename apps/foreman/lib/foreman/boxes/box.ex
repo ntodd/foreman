@@ -34,6 +34,9 @@ defmodule Foreman.Boxes.Box do
     field :livepatch, :boolean
     field :can_restart, :boolean, default: false
     field :boot_id, :string
+    # A reboot waiting for the box's environments to be suspended
+    # (Foreman.Boxes.Reboots), or nil.
+    field :reboot_plan, :map
     # Protocol 6: whether it can run environment VMs (string keys: ready,
     # reason, nested, reflink).
     field :vm, :map

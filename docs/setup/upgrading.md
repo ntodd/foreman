@@ -409,13 +409,22 @@ the page says so, but the reboot stays required: a livepatch doesn't
 show which fixes are in. Depending on its version and settings, a
 Livepatch client that has confirmed coverage may clear the flag itself.
 
-Reboot the box when its environments can stop for a few minutes:
+Reboot it from the box's page: **Reboot now** on the alert, or
+**Reboot** under Box operations. When environments are running on it,
+Foreman asks what to do with them:
 
-```sh
-sudo reboot
-```
+- **Suspend them, then reboot** saves each running environment's memory
+  to disk and reboots once they're all saved (or after 15 minutes, if one
+  hangs). Once the box is back, they resume where they left off, with
+  their processes still running. An agent update waits until they've
+  resumed, because a VM only resumes under the agent that suspended it.
+  While it waits, the page offers **Reboot now** (stop waiting) and
+  **Don't reboot** (they resume and the box stays up).
+- **Reboot without suspending** stops them, and they start again from
+  scratch once the agent rejoins.
 
-Environments come back up once the agent rejoins, and the alert clears.
+`sudo reboot` on the box works too, and is the same as rebooting without
+suspending. Either way the alert clears once the box is back.
 
 ## When an agent update fails
 

@@ -273,7 +273,7 @@ jobs:
         with:
           node-version: "22"
       - name: ShellCheck
-        run: shellcheck -s sh guest/build.sh guest/rootfs/usr/local/lib/foreman-guest/* e2e/guest/run.sh e2e/vmctl/test.sh apps/foreman_agent/priv/vm/guest-forward apps/foreman_agent/priv/vm/vmctl features/src/foreman/install.sh features/src/foreman/scripts/* apps/foreman/priv/agent/install.sh apps/foreman/priv/agent/vm.sh apps/foreman/priv/flatcar/*.sh apps/foreman_agent/rel/tools/bundle.sh scripts/publish-agent-release.sh e2e/*.sh e2e/firewall/test.sh e2e/linux/run.sh e2e/flatcar/run.sh e2e/linux/bin/gh docker/foreman-update e2e/updater/run.sh
+        run: shellcheck -s sh guest/build.sh guest/rootfs/usr/local/lib/foreman-guest/* e2e/guest/run.sh e2e/vmctl/test.sh apps/foreman_agent/priv/vm/guest-forward apps/foreman_agent/priv/vm/vmctl features/src/foreman/install.sh features/src/foreman/scripts/* apps/foreman/priv/agent/install.sh apps/foreman/priv/agent/vm.sh apps/foreman/priv/flatcar/*.sh apps/foreman_agent/rel/tools/bundle.sh scripts/publish-agent-release.sh e2e/*.sh e2e/firewall/test.sh e2e/linux/run.sh e2e/flatcar/run.sh e2e/linux/bin/gh docker/foreman-update e2e/updater/run.sh e2e/vm/fake-reboot
       - run: shellcheck -a -x -s sh e2e/vm/run.sh
       - name: Test installer file ownership
         run: sudo sh e2e/flatcar/installer-files-test.sh
@@ -467,6 +467,63 @@ jobs:
 
   # Each scenario installs an agent, changes the host network and owns its
   # KVM guests. Give each one its own disposable x86-64 Linux runner.
+  # Flows through the UI in a real browser, against the demo control plane
+  # (e2e/demo.exs) with stand-in agents that answer the way boxes do:
+  # rebooting a box with its environments suspended first. On a
+  # GitHub-hosted runner for its Chrome.
+  browser:
+    if: github.event_name != 'schedule'
+    runs-on: crew-4x2
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          otp-version: ${{ env.OTP_VERSION }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            apps/foreman/deps
+            apps/foreman/_build
+          key: cp-dev-${{ runner.arch }}-${{ env.ELIXIR_VERSION }}-${{ env.OTP_VERSION }}-${{ hashFiles('apps/foreman/mix.lock') }}
+      - name: Compile the control plane
+        working-directory: apps/foreman
+        run: mix deps.get && mix compile && mix assets.setup
+      # Google ships no Chrome for Linux on arm64 and Ubuntu's Chromium is a
+      # snap, so the check drives Playwright's headless Chromium build. Crew
+      # runners keep Playwright's browsers in PLAYWRIGHT_BROWSERS_PATH.
+      - name: Install a headless Chromium
+        run: |
+          npx -y playwright@1.65.1 install --with-deps chromium-headless-shell
+          bin=$(find "${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}" -type f -name chrome-headless-shell | head -n 1)
+          [ -x "$bin" ] || { echo "no chrome-headless-shell"; exit 1; }
+          echo "BROWSER=$bin" >> "$GITHUB_ENV"
+      - name: Start the demo control plane
+        working-directory: apps/foreman
+        run: |
+          DEMO_AGENTS=answer PORT=4100 nohup mix run --no-start ../../e2e/demo.exs > "$RUNNER_TEMP/demo.log" 2>&1 &
+          for _ in $(seq 120); do
+            curl -fsS http://localhost:4100/healthz >/dev/null 2>&1 && grep -q "demo control plane on" "$RUNNER_TEMP/demo.log" && exit 0
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/demo.log"
+          exit 1
+      - name: Box maintenance
+        run: BROWSER_FLAGS=--no-sandbox OUT="$RUNNER_TEMP/screenshots" node e2e/maintenance.mjs
+      - name: Demo log
+        if: failure()
+        run: tail -n 200 "$RUNNER_TEMP/demo.log"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: browser-screenshots
+          path: ${{ runner.temp }}/screenshots
+          if-no-files-found: ignore
+
   vm-scenario:
     name: VM ${{ matrix.scenario }}
     if: github.event_name != 'schedule'
@@ -569,7 +626,7 @@ jobs:
           esac
       - name: Test the updater and rollback
         id: updater
-        run: SKIP_BUILD=1 e2e/updater/run.sh
+        run: SKIP_BUILD=1 e2e/updater/run.sh e2e/vm/fake-reboot
       - name: Logs
         if: failure() && steps.updater.outcome == 'failure'
         run: e2e/updater/run.sh --logs

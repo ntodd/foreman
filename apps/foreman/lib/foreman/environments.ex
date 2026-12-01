@@ -1062,6 +1062,7 @@ defmodule Foreman.Environments do
 
     broadcast(env)
     Server.kick(env.id)
+    reboot_step(op)
   end
 
   @doc "What follows a recorded result: tell the UI, clean up, send the next operation."
@@ -1081,7 +1082,13 @@ defmodule Foreman.Environments do
        do: enqueue(env, "secrets_write", %{}, nil)
 
     Server.kick(env.id)
+    reboot_step(op)
     :ok
+  end
+
+  # One of the suspends a box's reboot waits for is done.
+  defp reboot_step(%{trigger: trigger, box_id: box_id}) do
+    if trigger == Foreman.Boxes.Reboots.trigger(), do: Foreman.Boxes.Reboots.step(box_id)
   end
 
   defp result_attrs(%{status: "succeeded", action: action} = op, env) when action in @up do
@@ -1467,6 +1474,21 @@ defmodule Foreman.Environments do
 
   def orphans(box_id), do: :persistent_term.get({__MODULE__, :orphans, box_id}, [])
 
+  @doc """
+  Resumes the box's environments that are suspended but should be
+  running: what a reboot plan suspended, once the box is back or the
+  plan is called off. Each gets its secrets, then a start.
+  """
+  def resume_suspended(box_id) do
+    for env <- live_for_box(box_id),
+        env.desired_state == "running" and env.observed_state == "suspended",
+        not lifecycle_active?(env.id) do
+      reconcile(env, "suspended")
+    end
+
+    :ok
+  end
+
   defp reconcile(%Environment{observed_state: "error"}, _observed), do: :ok
 
   # A reboot wipes the secrets tmpfs, so files go first. One already on
@@ -1476,6 +1498,14 @@ defmodule Foreman.Environments do
     unless active_action?(env.id, "secrets_write"), do: enqueue(env, "secrets_write", %{}, nil)
     enqueue(env, "start", %{}, nil)
   end
+
+  # Suspended for its box's reboot (`Foreman.Boxes.Reboots`): it resumes
+  # once the box is back.
+  defp reconcile(
+         %Environment{desired_state: "running", box: %Box{reboot_plan: %{}}},
+         "suspended"
+       ),
+       do: :ok
 
   # A box that was told to keep it running, and has it suspended.
   defp reconcile(%Environment{desired_state: "running"} = env, "suspended") do

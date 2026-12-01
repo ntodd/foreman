@@ -6,6 +6,7 @@ defmodule ForemanWeb.BoxLive.Show do
 
   alias Foreman.{Accounts, Agents, Boxes, Capacity, Environments, Metrics, Operations, Scope}
   alias Foreman.Agents.Releases
+  alias Foreman.Boxes.Reboots
 
   @impl true
   def mount(%{"id" => id}, _session, socket) do
@@ -13,6 +14,8 @@ defmodule ForemanWeb.BoxLive.Show do
 
     if connected?(socket) do
       Phoenix.PubSub.subscribe(Foreman.PubSub, "boxes")
+      # Its environments' states, which a reboot plan changes one by one.
+      Environments.subscribe_all()
       Metrics.subscribe(box.id)
     end
 
@@ -26,6 +29,7 @@ defmodule ForemanWeb.BoxLive.Show do
      )
      |> assign(:range, "1h")
      |> assign(:latest, nil)
+     |> assign(:reboot_dialog, false)
      |> load()}
   end
 
@@ -86,9 +90,17 @@ defmodule ForemanWeb.BoxLive.Show do
     |> assign(:ops, if(admin?, do: Operations.recent_box_operations(box.id, 10), else: []))
     |> assign(:orphans, if(admin?, do: Environments.orphans(box.id), else: []))
     |> sync_form(box)
+    |> assign(:running, Enum.count(envs, &running?/1))
+    |> assign(:reboot_waiting, if(box.reboot_plan, do: Reboots.waiting_for(box), else: 0))
     |> assign(:target_version, Releases.target_version(box))
     |> assign(:fleet_version, box.arch && Releases.fleet_version(box.arch))
   end
+
+  # What a reboot would suspend first.
+  defp running?(env),
+    do:
+      env.desired_state == "running" and
+        env.observed_state in ~w(running partial starting creating pending)
 
   defp sync_form(socket, box) do
     saved = form_params(box)
@@ -129,27 +141,62 @@ defmodule ForemanWeb.BoxLive.Show do
     end
   end
 
-  def handle_event("run", %{"type" => type}, socket)
-      when type in ["box.inventory", "box.stats", "box.gc", "box.restart"] do
-    box = socket.assigns.box
+  def handle_event("reboot_dialog", _params, socket),
+    do: {:noreply, assign(socket, :reboot_dialog, true)}
 
-    case Agents.run_box_command(socket.assigns.current_scope, box, type) do
-      {:ok, _op} when type == "box.restart" ->
+  def handle_event("close_reboot", _params, socket),
+    do: {:noreply, assign(socket, :reboot_dialog, false)}
+
+  def handle_event("reboot", %{"mode" => mode}, socket) when mode in ["now", "suspend"] do
+    box = socket.assigns.box
+    socket = assign(socket, :reboot_dialog, false)
+
+    case Reboots.request(socket.assigns.current_scope, box, String.to_existing_atom(mode)) do
+      {:ok, %{reboot_plan: %{"op_id" => nil}}} ->
+        {:noreply,
+         socket
+         |> put_flash(
+           :info,
+           "Suspending #{box.name}'s environments. It reboots once they're done."
+         )
+         |> load()}
+
+      {:ok, _box} ->
         {:noreply,
          socket
          |> put_flash(:info, "Rebooting #{box.name}. It'll be back once its agent rejoins.")
          |> load()}
 
+      {:error, reason} ->
+        {:noreply, put_flash(socket, :error, reboot_error(box, reason))}
+    end
+  end
+
+  def handle_event("cancel_reboot", _params, socket) do
+    box = socket.assigns.box
+
+    case Reboots.cancel(socket.assigns.current_scope, box) do
+      {:ok, _box} ->
+        {:noreply,
+         socket
+         |> put_flash(:info, "#{box.name} won't reboot. Its suspended environments are resuming.")
+         |> load()}
+
+      {:error, :sent} ->
+        {:noreply, put_flash(socket, :error, "#{box.name} is already rebooting.")}
+
+      {:error, _} ->
+        {:noreply, load(socket)}
+    end
+  end
+
+  def handle_event("run", %{"type" => type}, socket)
+      when type in ["box.inventory", "box.stats", "box.gc"] do
+    box = socket.assigns.box
+
+    case Agents.run_box_command(socket.assigns.current_scope, box, type) do
       {:ok, _op} ->
         {:noreply, socket |> put_flash(:info, "Sent to #{box.name}.") |> load()}
-
-      {:error, :cannot_restart} ->
-        {:noreply,
-         put_flash(
-           socket,
-           :error,
-           "#{box.name}'s agent can't reboot it; run its install command again."
-         )}
 
       {:error, _} ->
         {:noreply, put_flash(socket, :error, "Only admins can do that.")}
@@ -181,6 +228,13 @@ defmodule ForemanWeb.BoxLive.Show do
         {:noreply, socket}
     end
   end
+
+  defp reboot_error(box, :cannot_restart),
+    do: "#{box.name}'s agent can't reboot it; run its install command again."
+
+  defp reboot_error(box, :offline), do: "#{box.name} is offline."
+  defp reboot_error(box, :already), do: "#{box.name} is already waiting to reboot."
+  defp reboot_error(_box, _reason), do: "Only admins can do that."
 
   @impl true
   def handle_info({:box_metrics, _box_id, point}, socket) do
@@ -230,6 +284,67 @@ defmodule ForemanWeb.BoxLive.Show do
           else: "Allow private networks"}
       </p>
       <.box_reboot_alert box={@box} can_reboot={Scope.admin?(@current_scope) and @online} />
+      <.callout :if={@box.reboot_plan} kind="info" id="box-reboot-plan">
+        <%= if @box.reboot_plan["op_id"] do %>
+          <p class="font-medium">Rebooting {@box.name}</p>
+          <p class="mt-1">
+            Its suspended environments resume once it's back.
+          </p>
+        <% else %>
+          <p class="font-medium">Suspending environments before the reboot</p>
+          <p class="mt-1">
+            Waiting for {@reboot_waiting} {if @reboot_waiting == 1,
+              do: "environment",
+              else: "environments"} to be saved to disk. {@box.name} reboots once they're done, and they resume when it's back.
+          </p>
+        <% end %>
+        <:actions :if={Scope.admin?(@current_scope) and is_nil(@box.reboot_plan["op_id"])}>
+          <.button size="sm" variant="ghost" phx-click="cancel_reboot">Don't reboot</.button>
+          <.button size="sm" phx-click="reboot" phx-value-mode="now" disabled={not @online}>
+            Reboot now
+          </.button>
+        </:actions>
+      </.callout>
+
+      <.modal
+        :if={@reboot_dialog}
+        id="reboot-modal"
+        show
+        on_cancel={JS.push("close_reboot")}
+      >
+        <h2 id="reboot-modal-title" class="text-lg font-semibold text-ink">Reboot {@box.name}?</h2>
+        <%= if @running == 0 do %>
+          <p class="mt-1 text-sm text-ink-2">
+            No environments are running on it. It'll be back once its agent rejoins.
+          </p>
+          <div class="mt-6 flex justify-end gap-2">
+            <.button variant="ghost" phx-click="close_reboot">Cancel</.button>
+            <.button phx-click="reboot" phx-value-mode="now">Reboot</.button>
+          </div>
+        <% else %>
+          <p class="mt-1 text-sm text-ink-2">
+            {@running} {if @running == 1, do: "environment is", else: "environments are"} running on it.
+          </p>
+          <div class="mt-5 grid gap-3">
+            <div class="rounded-xl p-4 ring-1 ring-line">
+              <.button variant="primary" phx-click="reboot" phx-value-mode="suspend">
+                Suspend them, then reboot
+              </.button>
+              <p class="mt-2 text-sm text-ink-2">
+                Their memory is saved to disk first. They pick up where they left off once the box is back, with their processes still running.
+              </p>
+            </div>
+            <div class="rounded-xl p-4 ring-1 ring-line">
+              <.button variant="ghost" phx-click="reboot" phx-value-mode="now">
+                Reboot without suspending
+              </.button>
+              <p class="mt-2 text-sm text-ink-2">
+                They stop, and start again from scratch once the box is back.
+              </p>
+            </div>
+          </div>
+        <% end %>
+      </.modal>
 
       <.callout
         :if={@box.failed_agent_version && @box.failed_agent_version == @target_version}
@@ -320,7 +435,7 @@ defmodule ForemanWeb.BoxLive.Show do
             </div>
           </.panel>
 
-          <.panel title="Environments" padded={false}>
+          <.panel title="Environments" padded={false} id="box-environments">
             <div :if={@envs != []} class="overflow-x-auto">
               <table class="w-full text-sm">
                 <thead class="border-b border-line text-left text-xs text-ink-3">
@@ -388,10 +503,8 @@ defmodule ForemanWeb.BoxLive.Show do
                 :if={@box.can_restart}
                 size="sm"
                 variant="ghost"
-                phx-click="run"
-                phx-value-type="box.restart"
-                disabled={not @online}
-                data-confirm={"Reboot #{@box.name}? Its environments stop, and come back up once it rejoins."}
+                phx-click="reboot_dialog"
+                disabled={not @online or not is_nil(@box.reboot_plan)}
               >Reboot</.button>
             </:actions>
             <ul :if={@ops != []} class="-m-5 divide-y divide-line">
