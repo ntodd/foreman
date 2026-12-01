@@ -193,7 +193,9 @@ mkdir -p "$work/overlay/.devcontainer"
 cp apps/foreman_agent/test/fixtures/repos/hello/.devcontainer/docker-compose.yml "$work/overlay/.devcontainer/docker-compose.yml"
 cat >> "$work/overlay/.devcontainer/docker-compose.yml" <<'EOF'
   heartbeat:
-    image: public.ecr.aws/docker/library/busybox:1.37
+    # The app's image again, like the sidecar: ECR Public rate-limits the
+    # shared addresses CI runners pull from.
+    image: mcr.microsoft.com/devcontainers/base:debian
     command: ["sh", "-c", "while :; do echo \"PROBE beat $$(cat /proc/sys/kernel/random/boot_id) $$(date +%s)\"; sleep 1; done"]
     stop_grace_period: 1s
 EOF
@@ -202,8 +204,14 @@ mkdir -p "$work/git"
 e2e/make-git-fixture.sh "$work/git" hello "$work/overlay" >/dev/null
 
 docker network create --subnet "$prefix.0/24" "$net" >/dev/null
+# ECR Public limits the shared addresses CI runners pull from; Google's
+# Docker Hub mirror has the same image.
+busybox=public.ecr.aws/docker/library/busybox:1.37
+docker pull -q "$busybox" >/dev/null 2>&1 || {
+  docker pull -q mirror.gcr.io/library/busybox:1.37 >/dev/null && docker tag mirror.gcr.io/library/busybox:1.37 "$busybox"
+} || fail "couldn't pull busybox for the git server"
 docker run -d --name "$git_name" --network "$net" --ip "$git_ip" -v "$work/git:/srv:ro" \
-  public.ecr.aws/docker/library/busybox:1.37 httpd -f -p 8080 -h /srv >/dev/null
+  "$busybox" httpd -f -p 8080 -h /srv >/dev/null
 
 say "start the control plane"
 docker volume rm -f "$project-cp-data" >/dev/null 2>&1 || true
