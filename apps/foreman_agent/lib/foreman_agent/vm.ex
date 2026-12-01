@@ -258,11 +258,38 @@ defmodule ForemanAgent.VM do
   def cast_inventory_entry(entries, env_id, slug) when is_list(entries) do
     Enum.find_value(entries, :error, fn entry ->
       case Schema.cast(%{"entry" => entry}, entry: {@inventory_entry, required: true}) do
-        {:ok, %{entry: %{env_id: ^env_id} = entry}} -> {:ok, %{entry | slug: slug}}
+        {:ok, %{entry: %{env_id: ^env_id} = entry}} -> printable(%{entry | slug: slug})
         _ -> nil
       end
     end)
   end
 
   def cast_inventory_entry(_entries, _env_id, _slug), do: :error
+
+  # What the guest says ends up in browsers and terminals. Docker never
+  # puts a control character in a service name or a state, so an entry
+  # with one is refused; free text (an error, a health check's output)
+  # has them removed.
+  defp printable(entry) do
+    if Enum.any?(entry.containers, &(control?(&1.service) or control?(&1.state))),
+      do: nil,
+      else: {:ok, %{entry | containers: Enum.map(entry.containers, &strip_controls/1)}}
+  end
+
+  defp control?(text), do: String.match?(text, ~r/[[:cntrl:]]/u)
+
+  defp strip_controls(container) do
+    Enum.reduce([:error, :health_output], container, fn key, c ->
+      case c do
+        %{^key => text} ->
+          case String.replace(text, ~r/[[:cntrl:]]/u, "") |> String.trim() do
+            "" -> Map.delete(c, key)
+            text -> Map.put(c, key, text)
+          end
+
+        _ ->
+          c
+      end
+    end)
+  end
 end

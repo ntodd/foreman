@@ -1170,6 +1170,49 @@ defmodule ForemanAgent.VMEnvTest do
       assert {:ok, _} = ForemanProtocol.Event.new("box.inventory", %{environments: [entry]})
     end
 
+    test "a guest's text reaches the control plane without control characters", ctx do
+      container = %{
+        "id" => "c2",
+        "service" => "db",
+        "state" => "exited",
+        "error" => "bad\e[2J mount\u0007",
+        "health_output" => "\r\n"
+      }
+
+      Agent.update(ctx.inventory, fn _ ->
+        {:ok,
+         [
+           %{
+             "env_id" => @env,
+             "slug" => "hello-1",
+             "state" => "partial",
+             "containers" => [container]
+           }
+         ]}
+      end)
+
+      assert {:ok, [%{containers: [c2]}]} = Status.inventory(ctx.config)
+      assert c2.error == "bad[2J mount"
+      refute Map.has_key?(c2, :health_output)
+
+      # Docker never names a service, or a state, with one.
+      for {key, value} <- [{"service", "d\eb"}, {"state", "exited\n"}] do
+        Agent.update(ctx.inventory, fn _ ->
+          {:ok,
+           [
+             %{
+               "env_id" => @env,
+               "slug" => "hello-1",
+               "state" => "partial",
+               "containers" => [Map.put(container, key, value)]
+             }
+           ]}
+        end)
+
+        assert {:ok, [%{reason: "guest_invalid"}]} = Status.inventory(ctx.config)
+      end
+    end
+
     test "a guest that answers with an error says so", ctx do
       Agent.update(ctx.inventory, fn _ -> {:error, "couldn't list containers: :econnrefused"} end)
 
