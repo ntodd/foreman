@@ -128,4 +128,49 @@ defmodule Foreman.ContainersTest do
       assert Containers.problems(nil, "app") == []
     end
   end
+
+  describe "summary/1" do
+    test "says what's wrong with a container in a few words" do
+      for {container, text} <- [
+            {c("db", "exited", %{exit_code: 137, oom_killed: true}),
+             "ran out of memory and was killed"},
+            {c("worker", "exited", %{exit_code: 2}), "stopped with exit code 2"},
+            {c("worker", "exited"), "has stopped"},
+            {c("neon-local", "restarting", %{exit_code: 1}), "keeps restarting (exit code 1)"},
+            {c("neon-local", "restarting"), "keeps restarting"},
+            {c("cache", "created"), "was created but never started"},
+            {c("old", "dead"), "was marked dead by Docker"},
+            {c("old", "paused"), "is paused"},
+            {c("old", "removing"), "is being removed"},
+            {c("db", "running", %{health: "unhealthy"}),
+             "is running but failing its health check"},
+            {c("odd", String.duplicate("x", 100)), "is " <> String.duplicate("x", 40)}
+          ] do
+        assert Containers.summary(container) == text
+      end
+    end
+  end
+
+  describe "reason_message/3" do
+    test "says why the box couldn't see inside the VM" do
+      for {{reason, detail}, text} <- [
+            {{"vm_unknown", nil}, "fwbox2 couldn't tell whether the VM is running."},
+            {{"guest_unreachable", "timeout"},
+             "The VM is running, but the agent inside it didn't answer fwbox2 in time."},
+            {{"guest_unreachable", "not_connected"},
+             "The VM is running, but the agent inside it isn't connected to fwbox2. It may still be starting."},
+            {{"guest_unreachable", "disconnected"},
+             "The VM is running, but fwbox2 can't reach the agent inside it."},
+            {{"guest_error", nil},
+             "The VM is running, but the agent inside it reported an error."},
+            {{"guest_error", "couldn't list containers"},
+             "The VM is running, but the agent inside it reported an error:"},
+            {{"guest_invalid", nil},
+             "The agent inside the VM sent a report fwbox2 couldn't read."},
+            {{"something_new", nil}, "fwbox2 couldn't see inside the VM."}
+          ] do
+        assert Containers.reason_message(reason, detail, "fwbox2") == text
+      end
+    end
+  end
 end

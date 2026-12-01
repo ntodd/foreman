@@ -40,6 +40,116 @@ defmodule ForemanWeb.PublicReadControllerTest do
     assert [%{"created_at" => ^created}] = read(ctx.principal, :environments)["items"]
   end
 
+  test "an environment says what's wrong with its containers, to those who can read it", ctx do
+    stopped_at = 1_798_800_000
+
+    Foreman.Containers.record(ctx.box.id, %{
+      ctx.env.id => %{
+        state: "partial",
+        containers: [
+          %{id: "c1", service: "app", state: "running"},
+          %{id: "c2", service: "cache", state: "created", error: "port is already allocated"},
+          %{id: "c3", service: "db", state: "running", health: "unhealthy", health_output: "no"},
+          %{id: "c4", service: "migrate", state: "exited", exit_code: 0},
+          %{id: "c5", service: "neon-local", state: "restarting", exit_code: 1},
+          %{
+            id: "c6",
+            service: "worker",
+            state: "exited",
+            exit_code: 137,
+            oom_killed: true,
+            finished_at: stopped_at
+          }
+        ]
+      }
+    })
+
+    env = read(ctx.principal, :environment, %{"id" => ctx.env.id})
+    refute Map.has_key?(env, "inventory_error")
+
+    assert env["containers"] == [
+             %{"service" => "app", "state" => "running", "problem" => false},
+             %{
+               "service" => "cache",
+               "state" => "created",
+               "problem" => true,
+               "summary" => "was created but never started",
+               "error" => "port is already allocated"
+             },
+             %{
+               "service" => "db",
+               "state" => "running",
+               "problem" => true,
+               "summary" => "is running but failing its health check",
+               "health" => "unhealthy",
+               "health_output" => "no"
+             },
+             %{"service" => "migrate", "state" => "exited", "problem" => false, "exit_code" => 0},
+             %{
+               "service" => "neon-local",
+               "state" => "restarting",
+               "problem" => true,
+               "summary" => "keeps restarting (exit code 1)",
+               "exit_code" => 1
+             },
+             %{
+               "service" => "worker",
+               "state" => "exited",
+               "problem" => true,
+               "summary" => "ran out of memory and was killed",
+               "exit_code" => 137,
+               "oom_killed" => true,
+               "finished_at" => stopped_at |> DateTime.from_unix!() |> DateTime.to_iso8601()
+             }
+           ]
+
+    assert [%{"containers" => [_ | _]}] = read(ctx.principal, :environments)["items"]
+
+    list_only = %{ctx.principal | scopes: ["environments:list"]}
+    assert [row] = read(list_only, :environments)["items"]
+    refute Map.has_key?(row, "containers")
+  end
+
+  test "an environment says why its box couldn't see inside the VM", ctx do
+    box = Repo.reload!(ctx.box)
+
+    Foreman.Containers.record(box.id, %{
+      ctx.env.id => %{
+        state: "partial",
+        containers: [],
+        reason: "guest_error",
+        detail: "couldn't list containers"
+      }
+    })
+
+    assert %{
+             "containers" => [],
+             "inventory_error" => %{
+               "reason" => "guest_error",
+               "detail" => "couldn't list containers",
+               "message" => "The VM is running, but the agent inside it reported an error:"
+             }
+           } = read(ctx.principal, :environment, %{"id" => ctx.env.id})
+
+    Foreman.Containers.record(box.id, %{
+      ctx.env.id => %{state: "partial", containers: [], reason: "vm_unknown"}
+    })
+
+    assert %{"inventory_error" => error} =
+             read(ctx.principal, :environment, %{"id" => ctx.env.id})
+
+    assert error == %{
+             "reason" => "vm_unknown",
+             "message" => "#{box.name} couldn't tell whether the VM is running."
+           }
+  end
+
+  test "an environment its box hasn't reported on has no containers", ctx do
+    env = read(ctx.principal, :environment, %{"id" => ctx.env.id})
+    refute Map.has_key?(env, "containers")
+    refute Map.has_key?(env, "inventory_error")
+  end
+
   test "denial during reconnect remains an authorization failure on public reads", ctx do
     {_actor, grant} =
       Foreman.PublicAPIMutationFixtures.principal(ctx.principal.user, ["environments:start"])

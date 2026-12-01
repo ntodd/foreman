@@ -1298,7 +1298,7 @@ defmodule ForemanWeb.EnvironmentLive.Show do
           do: "Not everything in this environment is running.",
           else: "Not everything in this environment is healthy."}
       </p>
-      <p :if={@reason} class="mt-0.5">{reason_text(@reason, @detail, @box)}</p>
+      <p :if={@reason} class="mt-0.5">{Containers.reason_message(@reason, @detail, @box)}</p>
       <p
         :if={@reason == "guest_error" and @detail}
         class="mt-1 whitespace-pre-wrap break-words font-mono text-xs"
@@ -1313,7 +1313,7 @@ defmodule ForemanWeb.EnvironmentLive.Show do
         >
           <div class="min-w-0">
             <p>
-              <span class="font-mono font-medium">{c.service}</span> {problem_text(c)}.
+              <span class="font-mono font-medium">{c.service}</span> {Containers.summary(c)}.
             </p>
             <p :if={c[:error]} class="mt-0.5 break-words font-mono text-xs">{c.error}</p>
             <p :if={c[:health_output]} class="mt-0.5 break-words font-mono text-xs">
@@ -1346,21 +1346,6 @@ defmodule ForemanWeb.EnvironmentLive.Show do
     """
   end
 
-  defp problem_text(%{oom_killed: true}), do: "ran out of memory and was killed"
-  defp problem_text(%{state: "exited", exit_code: code}), do: "stopped with exit code #{code}"
-  defp problem_text(%{state: "exited"}), do: "has stopped"
-
-  defp problem_text(%{state: "restarting", exit_code: code}),
-    do: "keeps restarting (exit code #{code})"
-
-  defp problem_text(%{state: "restarting"}), do: "keeps restarting"
-  defp problem_text(%{state: "created"}), do: "was created but never started"
-  defp problem_text(%{state: "dead"}), do: "was marked dead by Docker"
-  defp problem_text(%{state: "paused"}), do: "is paused"
-  defp problem_text(%{state: "removing"}), do: "is being removed"
-  defp problem_text(%{state: "running"}), do: "is running but failing its health check"
-  defp problem_text(%{state: state}), do: "is #{String.slice(state, 0, 40)}"
-
   # A container that keeps restarting stops every few seconds; that time
   # isn't worth showing.
   defp stopped_at(%{state: state, finished_at: at}) when state in ~w(exited dead) do
@@ -1371,30 +1356,6 @@ defmodule ForemanWeb.EnvironmentLive.Show do
   end
 
   defp stopped_at(_container), do: nil
-
-  defp reason_text("vm_unknown", _detail, box),
-    do: "#{box} couldn't tell whether the VM is running."
-
-  defp reason_text("guest_unreachable", "timeout", box),
-    do: "The VM is running, but the agent inside it didn't answer #{box} in time."
-
-  defp reason_text("guest_unreachable", "not_connected", box),
-    do:
-      "The VM is running, but the agent inside it isn't connected to #{box}. It may still be starting."
-
-  defp reason_text("guest_unreachable", _detail, box),
-    do: "The VM is running, but #{box} can't reach the agent inside it."
-
-  defp reason_text("guest_error", nil, _box),
-    do: "The VM is running, but the agent inside it reported an error."
-
-  defp reason_text("guest_error", _detail, _box),
-    do: "The VM is running, but the agent inside it reported an error:"
-
-  defp reason_text("guest_invalid", _detail, box),
-    do: "The agent inside the VM sent a report #{box} couldn't read."
-
-  defp reason_text(_reason, _detail, box), do: "#{box} couldn't see inside the VM."
 
   defp commits(1, adjective), do: "1 #{adjective} commit"
   defp commits(n, adjective), do: "#{n} #{adjective} commits"
