@@ -216,6 +216,21 @@ defmodule ForemanProtocol.Schema do
   defp cast_value(v, :integer, _p) when is_integer(v) and v >= 0, do: {:ok, v}
   defp cast_value(_v, :integer, p), do: err(p, "must be a non-negative integer")
 
+  # One of the 16,384 /30s of a /16 address pool.
+  defp cast_value(v, :net_slot, _p) when is_integer(v) and v in 0..16_383, do: {:ok, v}
+  defp cast_value(_v, :net_slot, p), do: err(p, "must be an address slot, 0 to 16383")
+
+  defp cast_value(v, :ipv4, p) when is_binary(v) do
+    case :inet.parse_strict_address(String.to_charlist(v)) do
+      {:ok, {_, _, _, _}} -> {:ok, v}
+      _ -> err(p, "must be an IPv4 address")
+    end
+  rescue
+    _ -> err(p, "must be an IPv4 address")
+  end
+
+  defp cast_value(_v, :ipv4, p), do: err(p, "must be an IPv4 address")
+
   defp cast_value(v, :port, _p) when is_integer(v) and v in 1..65_535, do: {:ok, v}
   defp cast_value(_v, :port, p), do: err(p, "must be a port number")
 

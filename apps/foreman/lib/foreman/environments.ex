@@ -303,6 +303,9 @@ defmodule Foreman.Environments do
       {:error, %Ecto.Changeset{errors: [slug: _]}} when attempt < 3 ->
         insert_environment(user, repo, box, branch, limits, names, attempt + 1)
 
+      {:ok, env} ->
+        {:ok, Foreman.Environments.NetSlots.ensure!(env)}
+
       result ->
         result
     end

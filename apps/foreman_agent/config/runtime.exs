@@ -61,6 +61,12 @@ if config_env() != :test do
     vm_reclaim_below: int.("FOREMAN_VM_RECLAIM_BELOW", 20),
     vm_reclaim_keep_mb: int.("FOREMAN_VM_RECLAIM_KEEP_MB", 2048),
     vm_reclaim_idle_minutes: int.("FOREMAN_VM_RECLAIM_IDLE_MINUTES", nil),
+    # Where environments moving to this box come in: the tailnet's
+    # interface, unless an address is given (the end-to-end runs, which
+    # have no tailnet), and the port.
+    move_interface: System.get_env("FOREMAN_MOVE_INTERFACE", "tailscale0"),
+    move_address: System.get_env("FOREMAN_MOVE_ADDRESS"),
+    move_port: int.("FOREMAN_MOVE_PORT", 7311),
     # Where the box's boot id is read. Only the end-to-end runs change it,
     # to stand in for a reboot (e2e/vm/lifecycle.sh).
     boot_id: System.get_env("FOREMAN_BOOT_ID_FILE", "/proc/sys/kernel/random/boot_id"),

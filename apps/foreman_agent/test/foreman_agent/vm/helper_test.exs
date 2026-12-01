@@ -61,4 +61,42 @@ defmodule ForemanAgent.VM.HelperTest do
                {:error, "the environment has no address"}
     end
   end
+
+  describe "start/3" do
+    @env "6f1c1d1e-9a3b-4c1f-8f5e-2d7a9b0c1e2f"
+    @vm_spec %{cpus: 2, memory_mb: 2048, guest: String.duplicate("a", 64), agent_version: "1.2.3"}
+
+    test "names the address slot to a helper that takes one", ctx do
+      config = helper(ctx, %{"version" => "ok 5", "start" => "ok started fm-vm300 10.250.4.178"})
+      assert {:ok, _} = Helper.start(config, @env, Map.put(@vm_spec, :net_slot, 300))
+      assert_received {:vmctl, "start " <> args}
+      assert String.ends_with?(args, " 1.2.3 300")
+    end
+
+    test "leaves it out for an older helper, which picks one itself", ctx do
+      config = helper(ctx, %{"version" => "ok 4", "start" => "ok started fm-vm0 10.250.0.2"})
+      assert {:ok, _} = Helper.start(config, @env, Map.put(@vm_spec, :net_slot, 300))
+      assert_received {:vmctl, "start " <> args}
+      assert String.ends_with?(args, " 1.2.3")
+    end
+
+    test "and without one", ctx do
+      config = helper(ctx, %{"version" => "ok 5", "start" => "ok started fm-vm0 10.250.0.2"})
+      assert {:ok, _} = Helper.start(config, @env, @vm_spec)
+      assert_received {:vmctl, "start " <> args}
+      assert String.ends_with?(args, " 1.2.3")
+    end
+  end
+
+  describe "pool/1" do
+    test "says the box's address pool", ctx do
+      config = helper(ctx, %{"version" => "ok 5", "pool" => "ok 10.250"})
+      assert Helper.pool(config) == {:ok, "10.250"}
+    end
+
+    test "an older helper can't say", ctx do
+      config = helper(ctx, %{"version" => "ok 4"})
+      assert Helper.pool(config) == :error
+    end
+  end
 end

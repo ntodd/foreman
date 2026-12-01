@@ -467,7 +467,9 @@ defmodule ForemanAgent.VM.Env do
          cpus: size.cpus,
          memory_mb: size.memory_mb,
          guest: guest.digest,
-         agent_version: agent.version
+         agent_version: agent.version,
+         # Protocol 11: the address slot the control plane gave it.
+         net_slot: Map.get(p, :net_slot)
        }}
     else
       {:error, reason} when is_binary(reason) -> {:error, reason}

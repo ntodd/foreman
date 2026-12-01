@@ -95,6 +95,7 @@ defmodule ForemanWeb.BoxLive.Show do
     |> assign(:orphans, if(admin?, do: Environments.orphans(box.id), else: []))
     |> sync_form(box)
     |> assign(:running, Enum.count(envs, &running?/1))
+    |> assign(:move_peers, Boxes.move_peers(box))
     |> assign(:reboot_waiting, if(box.reboot_plan, do: Reboots.waiting_for(box), else: 0))
     |> assign(:target_version, Releases.target_version(box))
     |> assign(:fleet_version, box.arch && Releases.fleet_version(box.arch))
@@ -568,6 +569,22 @@ defmodule ForemanWeb.BoxLive.Show do
         </div>
 
         <aside class="card-grid min-w-0 grid-cols-1 content-start">
+          <.panel title="Moves" id="box-moves">
+            <dl class="space-y-2.5">
+              <.fact term="Takes moves at">
+                {Boxes.move_address(@box) || "Nowhere: it has no tailnet address"}
+              </.fact>
+              <.fact term="Moves with memory to and from">
+                {if @move_peers == [],
+                  do: "No other box",
+                  else: Enum.map_join(@move_peers, ", ", & &1.name)}
+              </.fact>
+            </dl>
+            <p class="mt-3 text-xs text-ink-3">
+              A running environment moves with its memory only between boxes with the same CPU, kernel, guest image and agent. To any other box it moves with its disks, and starts again there.
+            </p>
+          </.panel>
+
           <.panel title="Settings">
             <%= if Scope.admin?(@current_scope) do %>
               <.form for={@form} id="box-settings" phx-submit="save" class="space-y-4">

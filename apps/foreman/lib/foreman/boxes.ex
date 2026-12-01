@@ -28,6 +28,53 @@ defmodule Foreman.Boxes do
     scope |> list_boxes() |> Enum.filter(&Box.usable_by?(&1, user))
   end
 
+  @doc """
+  The boxes a VM can move between with its memory (protocol 11) have the
+  same CPU model and feature flags, kernel, guest image, address pool and
+  agent release: a VM keeps the CPU features it booted with, its snapshot
+  only resumes under the release that took it, and its address comes from
+  the pool. Nil for a box that hasn't said.
+  """
+  def move_group(%Box{move: %{"cpu" => _} = move, agent_version: agent}) do
+    key = [agent | Enum.map(~w(cpu cpu_flags kernel guest pool), &move[&1])]
+    if Enum.all?(key, &is_binary/1), do: :erlang.phash2(key, 4_294_967_296)
+  end
+
+  def move_group(%Box{}), do: nil
+
+  @doc "The other boxes in the box's move group: a VM moves between them with its memory."
+  def move_peers(%Box{} = box) do
+    case move_group(box) do
+      nil ->
+        []
+
+      group ->
+        from(b in Box, where: is_nil(b.revoked_at) and b.id != ^box.id, order_by: b.name)
+        |> Repo.all()
+        |> Enum.filter(&(move_group(&1) == group))
+    end
+  end
+
+  @doc "Where environments moving to the box come in (`address:port`), or nil."
+  def move_address(%Box{move: %{"address" => address, "port" => port}})
+      when is_binary(address) and is_integer(port),
+      do: "#{address}:#{port}"
+
+  def move_address(%Box{}), do: nil
+
+  @doc """
+  How an environment can move from one box to another: `:live` (with its
+  memory, when they're in the same move group), `:cold` (its disks alone,
+  booting afresh), or nil when the box it'd go to takes no moves.
+  """
+  def move_kind(%Box{} = from, %Box{} = to) do
+    cond do
+      is_nil(move_address(to)) -> nil
+      move_group(from) != nil and move_group(from) == move_group(to) -> :live
+      true -> :cold
+    end
+  end
+
   @doc "Boxes that take environments moved off other boxes, whoever's they are."
   def move_targets do
     Repo.all(
@@ -307,6 +354,7 @@ defmodule Foreman.Boxes do
         firewall_block_lan: Map.get(join, :firewall_block_lan),
         firewall_default_bridge: Map.get(join, :firewall_default_bridge),
         vm: vm_report(Map.get(join, :vm)),
+        move: vm_report(Map.get(join, :move)),
         last_seen_at: DateTime.utc_now()
       )
       |> Repo.update!()

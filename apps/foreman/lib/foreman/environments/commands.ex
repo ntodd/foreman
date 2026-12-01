@@ -23,6 +23,7 @@ defmodule Foreman.Environments.Commands do
 
   def prepare(op, env) do
     env = Repo.preload(Repo.reload!(env), [:user, :box, repo: :owner])
+    env = with_slot(op, env)
 
     with {:ok, access} <- WorkloadAccess.authorize(op, env),
          {:ok, cmd, extra} <- build_authorized(op, env, access),
@@ -88,6 +89,7 @@ defmodule Foreman.Environments.Commands do
           payload =
             base(env)
             |> with_start_limits(env)
+            |> put_slot(env)
             |> Map.put(:compose_env, compose_env(s.values))
             |> put_present(:registry_auth, up_registry_auth(env, s))
 
@@ -137,10 +139,27 @@ defmodule Foreman.Environments.Commands do
 
   defp base(env), do: %{env_id: env.id, slug: env.slug}
 
+  @boots ~w(create rebuild pull_rebuild start restart_all restart_affected)
+
+  # Protocol 11: what boots a VM names its address slot, given out here to
+  # an environment from before slots.
+  defp with_slot(%{action: action}, %{box: %{protocol_version: v}} = env)
+       when action in @boots and is_integer(v) and v >= 11,
+       do: Foreman.Environments.NetSlots.ensure!(env)
+
+  defp with_slot(_op, env), do: env
+
+  defp put_slot(payload, %{box: %{protocol_version: v}, net_slot: slot})
+       when is_integer(v) and v >= 11 and is_integer(slot),
+       do: Map.put(payload, :net_slot, slot)
+
+  defp put_slot(payload, _env), do: payload
+
   defp restart(env, mode, changed, s) do
     base(env)
     |> Map.merge(%{mode: mode, changed: changed, compose_env: compose_env(s.values)})
     |> put_present(:registry_auth, up_registry_auth(env, s))
+    |> put_slot(env)
   end
 
   defp with_secrets(env, policy, fun) do
@@ -221,6 +240,7 @@ defmodule Foreman.Environments.Commands do
         |> put_present(:dotfiles, dotfiles(identity))
         |> put_present(:features, features)
         |> put_present(:registry_auth, secrets.registry_auth)
+        |> put_slot(env)
         |> Map.merge(extra)
 
       with {:ok, cmd, _} <- command(op, type, payload) do
