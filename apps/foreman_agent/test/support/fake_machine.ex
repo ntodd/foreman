@@ -134,6 +134,14 @@ defmodule ForemanAgent.Test.FakeMachine do
       {:error, message} ->
         {:error, message}
 
+      # The kernel killed it for its memory while it was being saved: the
+      # VM is gone, and the API's connection with it.
+      :oom_kill ->
+        [{_, pids}] = :ets.take(@table, {:vm, env_id})
+        Enum.each(pids, &stop/1)
+        reconfigure(oom_killed_at: System.os_time(:second))
+        {:error, "couldn't snapshot the VM: %Req.TransportError{reason: :closed}"}
+
       _ ->
         [{_, [bridge | rest]}] = :ets.take(@table, {:vm, env_id})
         stop(bridge)

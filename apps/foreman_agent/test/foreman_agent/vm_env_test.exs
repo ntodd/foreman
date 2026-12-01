@@ -744,6 +744,18 @@ defmodule ForemanAgent.VMEnvTest do
       refute File.exists?(VM.paths(ctx.config, @env).snapshot <> ".tmp")
     end
 
+    test "a VM killed for its memory while it's saved says so", ctx do
+      FakeMachine.reconfigure(snapshot: :oom_kill)
+      assert {:error, message} = run(command("env.suspend"), ctx)
+
+      assert message ==
+               "the VM ran out of memory while it was being saved to disk, and stopped. " <>
+                 "What was in its memory is lost."
+
+      refute VM.suspended?(ctx.config, @env)
+      refute File.exists?(VM.paths(ctx.config, @env).snapshot <> ".tmp")
+    end
+
     test "a stop resumes it first, so the environment's own stop runs", ctx do
       {:ok, _} = run(command("env.suspend"), ctx)
       flush()
