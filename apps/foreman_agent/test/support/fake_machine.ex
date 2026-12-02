@@ -255,6 +255,8 @@ defmodule ForemanAgent.Test.FakeMachine do
         {_, pids} <- :ets.take(@table, key),
         do: Enum.each(pids, &stop/1)
 
+    # A VM still waiting for its migration goes too.
+    :ets.delete(@table, {:receiving, env_id})
     :ok
   end
 
