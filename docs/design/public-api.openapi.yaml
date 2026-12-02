@@ -573,6 +573,34 @@ components:
         hostname: {type: string}
         ssh_user: {type: string}
         workspace_folder: {type: string}
+        containers:
+          type: array
+          description: "Every container in the environment's VM, as its box last reported it. Absent until the box has reported, and without environments:read."
+          items: {$ref: '#/components/schemas/Container'}
+        inventory_error: {$ref: '#/components/schemas/InventoryError'}
+    Container:
+      type: object
+      description: "A container in an environment's VM, as its box last reported it. Boxes on agents before protocol 12 report only the service and state."
+      required: [service, state, problem]
+      properties:
+        service: {type: string, description: The compose service.}
+        state: {type: string, description: "Docker's state: running, exited, restarting, created, paused, dead or removing."}
+        problem: {type: boolean, description: "Whether something is wrong with it: it isn't running, or it's failing its health check. A job that exited 0 isn't a problem, unless it's the devcontainer."}
+        summary: {type: string, description: "What's wrong, in a few words that follow the service name, as the environment's page says it. Only on a container with a problem.", examples: ["keeps restarting (exit code 1)"]}
+        exit_code: {type: integer, description: The exit code of a container that stopped or keeps restarting.}
+        oom_killed: {type: boolean, description: Linux killed it for running out of memory.}
+        error: {type: string, description: "Docker's error from a start that failed."}
+        finished_at: {type: string, format: date-time, description: When it last stopped.}
+        health: {type: string, enum: [starting, healthy, unhealthy]}
+        health_output: {type: string, description: "The last health check's output."}
+    InventoryError:
+      type: object
+      description: "Why the box couldn't see inside the environment's VM, which then shows as partly running."
+      required: [reason, message]
+      properties:
+        reason: {type: string, enum: [vm_unknown, guest_unreachable, guest_error, guest_invalid]}
+        detail: {type: string, description: "For guest_unreachable, how: timeout, not_connected or disconnected. For guest_error, the error from the agent in the VM, which follows the message."}
+        message: {type: string, description: "The reason in plain words, as the environment's page says it."}
     Operation:
       type: object
       required: [id, environment_id, action, trigger, status]

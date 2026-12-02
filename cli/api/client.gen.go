@@ -79,19 +79,40 @@ type Accepted struct {
 }
 
 type Environment struct {
-	ID              ID      `json:"id"`
-	Slug            string  `json:"slug"`
-	RepoID          ID      `json:"repo_id"`
-	Branch          string  `json:"branch"`
-	BoxID           ID      `json:"box_id"`
-	DesiredState    string  `json:"desired_state"`
-	ObservedState   string  `json:"observed_state"`
-	Readiness       string  `json:"readiness"`
-	CreatedAt       *string `json:"created_at,omitempty"`
-	Expiry          *Expiry `json:"expiry,omitempty"`
-	Hostname        *string `json:"hostname,omitempty"`
-	SSHUser         *string `json:"ssh_user,omitempty"`
-	WorkspaceFolder *string `json:"workspace_folder,omitempty"`
+	ID              ID              `json:"id"`
+	Slug            string          `json:"slug"`
+	RepoID          ID              `json:"repo_id"`
+	Branch          string          `json:"branch"`
+	BoxID           ID              `json:"box_id"`
+	DesiredState    string          `json:"desired_state"`
+	ObservedState   string          `json:"observed_state"`
+	Readiness       string          `json:"readiness"`
+	CreatedAt       *string         `json:"created_at,omitempty"`
+	Expiry          *Expiry         `json:"expiry,omitempty"`
+	Hostname        *string         `json:"hostname,omitempty"`
+	SSHUser         *string         `json:"ssh_user,omitempty"`
+	WorkspaceFolder *string         `json:"workspace_folder,omitempty"`
+	Containers      *[]Container    `json:"containers,omitempty"`
+	InventoryError  *InventoryError `json:"inventory_error,omitempty"`
+}
+
+type Container struct {
+	Service      string  `json:"service"`
+	State        string  `json:"state"`
+	Problem      bool    `json:"problem"`
+	Summary      *string `json:"summary,omitempty"`
+	ExitCode     *int64  `json:"exit_code,omitempty"`
+	OomKilled    *bool   `json:"oom_killed,omitempty"`
+	Error        *string `json:"error,omitempty"`
+	FinishedAt   *string `json:"finished_at,omitempty"`
+	Health       *string `json:"health,omitempty"`
+	HealthOutput *string `json:"health_output,omitempty"`
+}
+
+type InventoryError struct {
+	Reason  string  `json:"reason"`
+	Detail  *string `json:"detail,omitempty"`
+	Message string  `json:"message"`
 }
 
 type Operation struct {

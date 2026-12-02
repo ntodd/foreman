@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/ntodd/foreman/cli/api"
 	"github.com/ntodd/foreman/cli/internal/render"
@@ -519,6 +520,7 @@ func (o Options) show(value any) error {
 				}
 			}
 		}
+		return o.showProblems(v)
 	case api.Operation:
 		_, err := fmt.Fprintf(o.Out, "Operation: %s\nEnvironment: %s\nAction: %s\nTrigger: %s\nStatus: %s\n", v.ID, v.EnvironmentID, v.Action, v.Trigger, v.Status)
 		if err != nil {
@@ -530,6 +532,53 @@ func (o Options) show(value any) error {
 		}
 	}
 	return nil
+}
+
+// showProblems says what's wrong with an environment, as its page does:
+// why the box couldn't see inside the VM, and each container that isn't
+// right. The text comes from inside the environment, so control
+// characters are dropped before it reaches a terminal.
+func (o Options) showProblems(v api.Environment) error {
+	var lines []string
+	if e := v.InventoryError; e != nil {
+		line := e.Message
+		if e.Reason == "guest_error" && e.Detail != nil {
+			line += " " + *e.Detail
+		}
+		lines = append(lines, "  "+printable(line))
+	}
+	if v.Containers != nil {
+		for _, c := range *v.Containers {
+			if !c.Problem {
+				continue
+			}
+			summary := "isn't right"
+			if c.Summary != nil {
+				summary = *c.Summary
+			}
+			lines = append(lines, "  "+printable(c.Service+" "+summary))
+			if c.Error != nil {
+				lines = append(lines, "    "+printable(*c.Error))
+			}
+			if c.HealthOutput != nil {
+				lines = append(lines, "    Last check: "+printable(*c.HealthOutput))
+			}
+		}
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	_, err := fmt.Fprintf(o.Out, "Problems:\n%s\n", strings.Join(lines, "\n"))
+	return err
+}
+
+func printable(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, text)
 }
 
 func (o Options) mayReadEnvironment() bool {

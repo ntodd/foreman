@@ -3,14 +3,15 @@ defmodule ForemanWeb.PublicReadController do
 
   import Ecto.Query
 
-  alias Foreman.{Boxes, Repo}
+  alias Foreman.{Boxes, Containers, Repo}
+  alias Foreman.Boxes.Box
   alias Foreman.Operations.{LogStore, Retention}
   alias Foreman.PublicAPI.{Access, Readiness, Secrets}
   alias ForemanWeb.{EnvironmentConnection, PublicCursor}
 
   @page_size 50
   @environment_fields ~w(id slug repo_id branch box_id desired_state observed_state)a
-  @observations ~w(inserted_at expiry_at expiry_action workspace_container_id created_once tailscale_device_id remote_user workspace_folder)a
+  @observations ~w(inserted_at expiry_at expiry_action workspace_container_id created_once tailscale_device_id remote_user workspace_folder devcontainer_service)a
   @operation_fields ~w(id environment_id action trigger status error timeout_error workload_denied inserted_at finished_at log_truncated)a
 
   def repos(conn, params) do
@@ -235,10 +236,56 @@ defmodule ForemanWeb.PublicReadController do
         env.workspace_folder,
         EnvironmentConnection.workspace?(env.workspace_folder)
       )
+      |> put_containers(env)
     else
       row
     end
   end
+
+  # What the box last said about the containers, when it has: each one,
+  # what's wrong with those that aren't right, and why the box couldn't
+  # see inside the VM.
+  defp put_containers(row, env) do
+    case Containers.for_environment(env.id) do
+      nil ->
+        row
+
+      report ->
+        problems = Containers.problems(report, env.devcontainer_service)
+
+        row
+        |> Map.put(:containers, Enum.map(report.containers, &container_json(&1, &1 in problems)))
+        |> put_inventory_error(report, env.box_id)
+    end
+  end
+
+  defp container_json(c, problem?) do
+    json =
+      c
+      |> Map.take([:service, :state, :exit_code, :oom_killed, :error, :health, :health_output])
+      |> Map.put(:problem, problem?)
+
+    json = if problem?, do: Map.put(json, :summary, Containers.summary(c)), else: json
+
+    with at when is_integer(at) <- c[:finished_at],
+         {:ok, at} <- DateTime.from_unix(at) do
+      Map.put(json, :finished_at, at)
+    else
+      _ -> json
+    end
+  end
+
+  defp put_inventory_error(row, %{reason: reason} = report, box_id) when is_binary(reason) do
+    box = Repo.one(from b in Box, where: b.id == ^box_id, select: b.name)
+
+    error =
+      %{reason: reason, message: Containers.reason_message(reason, report[:detail], box)}
+      |> then(&if report[:detail], do: Map.put(&1, :detail, report.detail), else: &1)
+
+    Map.put(row, :inventory_error, error)
+  end
+
+  defp put_inventory_error(row, _report, _box_id), do: row
 
   defp optional(row, key, value, true), do: Map.put(row, key, value)
   defp optional(row, _key, _value, false), do: row
