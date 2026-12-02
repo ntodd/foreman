@@ -32,7 +32,10 @@ defmodule ForemanProtocol do
   # 12: inventory says what's wrong with a container (its exit code, a
   # failing health check, Docker's error, an out-of-memory kill, when it
   # stopped), and why the box couldn't see inside a VM (`reason`).
-  @version 12
+  # 13: inventory says which address slot each VM holds on the box
+  # (`net_slot`), so the control plane knows the ones VMs picked for
+  # themselves before it gave slots out.
+  @version 13
 
   # Usually the protocol before this one is accepted too. Protocol 5
   # agents run environments on the box's shared Docker, which protocol 6

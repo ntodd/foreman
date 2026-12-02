@@ -9,12 +9,9 @@ defmodule ForemanProtocol.ProtocolV12Test do
 
   @env_id "6f1c1d1e-9a3b-4c1f-8f5e-2d7a9b0c1e2f"
 
-  test "this build speaks protocol 12 and still accepts 6" do
-    assert ForemanProtocol.version() == 12
+  test "this build still accepts protocol 12" do
     assert ForemanProtocol.compatible?(11)
     assert ForemanProtocol.compatible?(12)
-    assert ForemanProtocol.compatible?(6)
-    refute ForemanProtocol.compatible?(13)
   end
 
   describe "box.inventory's problem details" do

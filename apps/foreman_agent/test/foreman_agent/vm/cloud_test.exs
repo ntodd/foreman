@@ -92,4 +92,61 @@ defmodule ForemanAgent.VM.Machine.CloudTest do
     assert message =~ "the snapshot's config"
     refute_received {:vmctl, "restore " <> _}
   end
+
+  describe "net_slot" do
+    defp slot_helper(answers) do
+      root = Path.join("/tmp", "fms-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(root)
+      on_exit(fn -> File.rm_rf(root) end)
+      FakeVmctl.start(Path.join(root, "vmctl.sock"), answers)
+    end
+
+    test "is the slot of the tap the helper gave the VM, asked for once" do
+      config = slot_helper(%{"tap" => "ok fm-vm7", "stop" => "ok"})
+
+      assert Cloud.net_slot(@env, config) == 7
+      assert_received {:vmctl, "tap " <> @env}
+      assert Cloud.net_slot(@env, config) == 7
+      refute_received {:vmctl, "tap " <> _}
+    end
+
+    test "is nil for a VM the helper has no address for, and that's remembered too" do
+      config = slot_helper(%{"tap" => "error the environment has no address"})
+
+      assert Cloud.net_slot(@env, config) == nil
+      assert_received {:vmctl, "tap " <> @env}
+      assert Cloud.net_slot(@env, config) == nil
+      refute_received {:vmctl, "tap " <> _}
+    end
+
+    test "isn't remembered when the helper can't say" do
+      config = slot_helper(%{"tap" => "ok something-else"})
+
+      assert Cloud.net_slot(@env, config) == nil
+      assert_received {:vmctl, "tap " <> @env}
+      assert Cloud.net_slot(@env, config) == nil
+      assert_received {:vmctl, "tap " <> @env}
+    end
+
+    test "is asked for again once the VM has been stopped or started" do
+      config =
+        slot_helper(%{
+          "tap" => "ok fm-vm7",
+          "stop" => "ok",
+          "reserve" => "ok reserved",
+          "version" => "ok 6"
+        })
+
+      assert Cloud.net_slot(@env, config) == 7
+      assert_received {:vmctl, "tap " <> @env}
+
+      assert :ok = Cloud.kill(@env, config)
+      assert Cloud.net_slot(@env, config) == 7
+      assert_received {:vmctl, "tap " <> @env}
+
+      assert :ok = Cloud.reserve(@env, 3, config)
+      assert Cloud.net_slot(@env, config) == 7
+      assert_received {:vmctl, "tap " <> @env}
+    end
+  end
 end

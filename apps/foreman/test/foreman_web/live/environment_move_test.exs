@@ -41,7 +41,8 @@ defmodule ForemanWeb.EnvironmentMoveTest do
         user: user,
         box: home,
         desired_state: "suspended",
-        observed_state: "suspended"
+        observed_state: "suspended",
+        observed_net_slot: 3
       )
 
     %{home: home, spare: spare, intel: intel, env: env}
@@ -54,6 +55,20 @@ defmodule ForemanWeb.EnvironmentMoveTest do
     assert has_element?(view, "#move-modal [data-box=spare]", "Keeps its saved memory")
     assert has_element?(view, "#move-modal [data-box=intel]", "Leaves its saved memory behind")
     refute has_element?(view, "#move-modal [data-box=home]")
+  end
+
+  test "Move to says why it can't keep its memory on a box where its address is in use", %{
+    conn: conn,
+    env: env,
+    user: user,
+    spare: spare
+  } do
+    there = environment_fixture(user: user, box: spare, observed_net_slot: 3)
+    {:ok, view, _html} = live(conn, ~p"/environments/#{env.id}")
+    view |> element("#env-actions button", "Move to") |> render_click()
+
+    assert has_element?(view, "#move-modal [data-box=spare]", "Leaves its saved memory behind")
+    assert has_element?(view, "#move-modal [data-box=spare]", "#{there.slug} on spare")
   end
 
   test "moving it sends it, and the page says it's on its way", %{

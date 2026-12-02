@@ -258,11 +258,27 @@ defmodule Foreman.MovesTest do
         |> Ecto.Changeset.change(
           desired_state: "suspended",
           observed_state: "suspended",
-          vm_size: %{"cpus" => 2, "memory_mb" => 4096}
+          vm_size: %{"cpus" => 2, "memory_mb" => 4096},
+          observed_net_slot: 3
         )
         |> Repo.update!()
 
       %{env: env}
+    end
+
+    test "keeps its memory on the slot its VM holds, which becomes its own", ctx do
+      {:ok, move} = Moves.start(ctx.scope, ctx.env, ctx.to)
+      assert move.mode == "suspended"
+      assert sent(ctx.to, "env.move_in").payload.net_slot == 3
+      assert Repo.reload!(ctx.env).net_slot == 3
+    end
+
+    test "moves cold when another environment on the other box holds its slot", ctx do
+      there = environment_fixture(user: ctx.user, box: ctx.to, observed_net_slot: 3)
+      {:ok, move} = Moves.start(ctx.scope, ctx.env, ctx.to)
+      assert move.mode == "cold"
+      assert {:cold, why} = Moves.kind(Repo.reload!(ctx.env) |> Repo.preload(:box), ctx.to)
+      assert why =~ there.slug
     end
 
     test "moves with its saved memory to a box in its move group", ctx do
@@ -344,11 +360,57 @@ defmodule Foreman.MovesTest do
         |> Ecto.Changeset.change(
           desired_state: "running",
           observed_state: "running",
-          vm_size: %{"cpus" => 2, "memory_mb" => 4096}
+          vm_size: %{"cpus" => 2, "memory_mb" => 4096},
+          observed_net_slot: 3
         )
         |> Repo.update!()
 
       %{env: env}
+    end
+
+    defp kind(env, to), do: Moves.kind(Repo.preload(Repo.reload!(env), :box), to)
+
+    test "moves live on the slot its VM holds", ctx do
+      {:ok, move} = Moves.start(ctx.scope, ctx.env, ctx.to)
+      assert move.mode == "live"
+      assert sent(ctx.to, "env.move_in").payload.net_slot == 3
+      assert Repo.reload!(ctx.env).net_slot == 3
+    end
+
+    test "a slot it was given but its VM isn't on doesn't count", ctx do
+      ctx.env |> Ecto.Changeset.change(net_slot: 0) |> Repo.update!()
+      {:ok, move} = Moves.start(ctx.scope, ctx.env, ctx.to)
+      assert move.mode == "live"
+      assert sent(ctx.to, "env.move_in").payload.net_slot == 3
+    end
+
+    test "stops and moves cold when its VM's slot is another environment's", ctx do
+      environment_fixture(user: ctx.user, net_slot: 3)
+      assert {:cold, why} = kind(ctx.env, ctx.to)
+      assert why =~ "stopped and started"
+
+      {:ok, move} = Moves.start(ctx.scope, ctx.env, ctx.to)
+      assert {move.mode, move.start_after} == {"cold", true}
+    end
+
+    test "stops and moves cold when the other box has its slot in use", ctx do
+      there = environment_fixture(user: ctx.user, box: ctx.to, observed_net_slot: 3)
+      assert {:cold, why} = kind(ctx.env, ctx.to)
+      assert why =~ there.slug
+      assert why =~ "to"
+
+      {:ok, move} = Moves.start(ctx.scope, ctx.env, ctx.to)
+      assert move.mode == "cold"
+    end
+
+    test "moves cold when its box hasn't said which slot its VM holds", ctx do
+      ctx.env |> Ecto.Changeset.change(observed_net_slot: nil) |> Repo.update!()
+      assert {:cold, _why} = kind(ctx.env, ctx.to)
+    end
+
+    test "moves cold when either box is too old to say which slots its VMs hold", ctx do
+      ctx.to |> Ecto.Changeset.change(protocol_version: 12) |> Repo.update!()
+      assert {:cold, _why} = kind(ctx.env, Boxes.get_box!(ctx.to.id))
     end
 
     test "moves live, without stopping", ctx do

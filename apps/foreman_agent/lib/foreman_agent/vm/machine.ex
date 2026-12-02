@@ -82,6 +82,14 @@ defmodule ForemanAgent.VM.Machine do
   @doc "Stops the VM and gives back its tap and address."
   @callback release(env_id :: String.t(), Config.t()) :: :ok | {:error, String.t()}
 
+  @doc """
+  The address slot the environment's VM holds on this box, or nil when it
+  holds none (or the helper couldn't say). A VM started before the
+  control plane gave out slots picked its own, so this is the one place
+  to learn it.
+  """
+  @callback net_slot(env_id :: String.t(), Config.t()) :: non_neg_integer() | nil
+
   @doc "Total CPU time (microseconds) and memory (bytes) of each running VM."
   @callback usage([String.t()], Config.t()) :: %{
               String.t() => %{cpu_usec: non_neg_integer(), memory_bytes: non_neg_integer()}

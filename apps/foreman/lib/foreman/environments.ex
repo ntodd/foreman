@@ -17,7 +17,7 @@ defmodule Foreman.Environments do
   import Ecto.Query
 
   alias Foreman.Boxes.Box
-  alias Foreman.Environments.{Environment, Server, WorkloadAccess}
+  alias Foreman.Environments.{Environment, NetSlots, Server, WorkloadAccess}
   alias Foreman.Jobs.EnvironmentExpiry
   alias ForemanProtocol.Connect
   alias Foreman.Repos.Repo, as: GitRepo
@@ -1531,6 +1531,7 @@ defmodule Foreman.Environments do
   defp reconcile_present(env, inv) do
     observed = if inv, do: inv.state, else: "missing"
     Agents.LifecycleState.record(env.box_id, env.id, observed)
+    observe_slot(env, inv)
 
     size =
       if inv && inv[:vm_size],
@@ -1550,6 +1551,14 @@ defmodule Foreman.Environments do
       unless EnvironmentExpiry.due?(env), do: reconcile(env, observed)
     end
   end
+
+  # Protocol 13: the address slot its VM holds there, which an older box
+  # doesn't say.
+  defp observe_slot(%Environment{box: %Box{protocol_version: v}} = env, inv)
+       when is_integer(v) and v >= 13,
+       do: NetSlots.observe(env, inv && inv[:net_slot])
+
+  defp observe_slot(_env, _inv), do: :ok
 
   def orphans(box_id), do: :persistent_term.get({__MODULE__, :orphans, box_id}, [])
 

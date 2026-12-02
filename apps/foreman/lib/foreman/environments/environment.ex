@@ -24,6 +24,8 @@ defmodule Foreman.Environments.Environment do
     field :return_home, :boolean, default: false
     # The /30 its VM gets, the same on every box (Foreman.Environments.NetSlots).
     field :net_slot, :integer
+    # What its box says its VM holds (protocol 13); see Foreman.Environments.NetSlots.
+    field :observed_net_slot, :integer
     field :branch, :string
     field :desired_authority, :map
     field :desired_state, :string, default: "running"
