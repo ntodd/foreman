@@ -2,7 +2,7 @@
 
 What's new and what's fixed in each Foreman release. Each version's GitHub release starts with its entry here, followed by the protocol it speaks and the migrations it runs. [Upgrading](docs/setup/upgrading.md) covers how to upgrade.
 
-## 0.9.1
+## 0.9.1 (2026-12-02)
 
 ### Fixed
 
