@@ -162,8 +162,9 @@ with your platform's way of swapping the image in step 4.
 ### By hand
 
 1. Back up, as above.
-2. Read the release notes. They say which protocol the release speaks
-   and whether that changed, and list the migrations since the previous
+2. Read the release notes. They start with the release's entry from
+   `CHANGELOG.md`, then say which protocol the release speaks and
+   whether that changed, and list the migrations since the previous
    release.
 3. To hold a box back on the agent it runs, pin it to that version on
    its page now. Boxes start updating as soon as the new control plane

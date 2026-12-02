@@ -1,0 +1,32 @@
+# Changelog
+
+What's new and what's fixed in each Foreman release. Each version's GitHub release starts with its entry here, followed by the protocol it speaks and the migrations it runs. [Upgrading](docs/setup/upgrading.md) covers how to upgrade.
+
+## 0.9.0 (2026-12-02)
+
+### New
+
+- **Move environments between boxes.** Move to… on an environment's page lists the boxes it can go to and how it would get there. A stopped environment moves its data disk. A suspended one keeps its memory when it moves to a box in the same move group (same CPU, kernel, guest image and address pool), and arrives stopped anywhere else. A running one moves live within a move group, paused for well under a second in testing, and stops and starts again anywhere else. An environment someone moved stays where it is until someone clicks Move back. (#478, #479, #480)
+- **Drain a box.** Drain on a box's page moves its environments to the boxes that suit them, two at a time, and says what it couldn't move and why. End the drain and they come back. Anything Foreman moved by itself goes back once its box can take it again. (#479)
+- **Cordon a box.** A cordoned box gets nothing new, but what's already on it keeps running. A new box setting, "Take environments moved off other boxes", lets drains and moves use a box for anyone's environments without sharing it for new ones. (#477)
+- **Box preference, with Auto.** The new environment form asks which box you'd prefer, or Auto, which picks a box and says why. When the preferred box can't take it, the environment goes elsewhere, shows as away, and goes back by itself later. The API's `box_id` is now a preference too. Existing environments prefer the box they're on. (#475)
+- **Suspend before a reboot.** Reboot on a box's page can suspend the box's running environments first and resume them, processes and all, once it's back. It waits up to 15 minutes for the suspends, and you can reboot straight away or call it off while it waits. (#474)
+- **Why an environment is partly running.** Its page lists each container that's stopped, restarting or failing its health check, with the exit code, an out-of-memory kill, Docker's error or the health check's last output, and a Logs button for that service. When the box can't see inside the VM, the page says why. (#487)
+- The same details are in the API (`containers` and `inventory_error` on an environment, with `environments:read`) and at the end of `foreman env show`. (#488)
+- A box's page shows the address it takes moves on and which boxes it can move environments to with their memory. (#478)
+
+### Fixed
+
+- Suspending a VM that had used most of its memory could get it killed for running out of memory while it was being saved, losing what was in memory. A VM now gets extra room while it's saved. If it does run out, the error says so instead of `%Req.TransportError{reason: :closed}`. Needs vmctl 6. (#490)
+- A VM killed for running out of memory and restarted within seconds never showed the kill on its page. (#482)
+- A box's link to a VM crashed instead of reconnecting when a connection to it failed. (#482)
+- A re-created network tap got a new random MAC address, so a resumed VM couldn't reach its gateway until its ARP entry expired. Needs vmctl 5. (#478)
+- Release builds failed now and then when GitHub refused the Cloud Hypervisor download. The build now retries it. (#486)
+
+### Upgrading
+
+- Protocol 12 (0.8.12 spoke 10). Upgrade the control plane before the agents. Once boxes run 0.9.0 agents, the control plane can't go back to an older release.
+- Five migrations run on boot. Back up first.
+- Run the install script again on each box to get vmctl 6. Boxes keep working without it, but can't keep an environment's address when it moves or give a VM more room while it's saved.
+- Moves between boxes need a tailnet grant that lets boxes reach each other on TCP 7311 (see `docs/setup/tailscale.md`), and `conntrack` installed on each box.
+- Container details come from the agent inside each VM, which only updates when the VM cold-boots. Stop and start a running environment after its box updates to get them.
