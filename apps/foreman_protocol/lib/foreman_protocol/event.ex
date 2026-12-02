@@ -14,6 +14,30 @@ defmodule ForemanProtocol.Event do
   # suspended: protocol 6, an environment whose VM is saved to disk.
   @env_states ["running", "stopped", "suspended", "partial", "missing"]
 
+  # A container in an environment. Protocol 12 adds what's wrong with one
+  # that isn't running or is failing its health check: the exit code of
+  # one that stopped or keeps restarting, an out-of-memory kill, Docker's
+  # error for one that couldn't start, when it stopped (Unix seconds), and
+  # the last output of a failing health check. The agent leaves out what
+  # it doesn't know.
+  @container {:object,
+              id: {:string, required: true},
+              service: {:string, required: true},
+              state: {:string, required: true},
+              exit_code: {:integer, []},
+              oom_killed: {:boolean, []},
+              error: {:string, []},
+              finished_at: {:integer, []},
+              health: {{:enum, ~w(starting healthy unhealthy)}, []},
+              health_output: {:string, []}}
+
+  # Protocol 12: why the box couldn't see inside an environment's VM, which
+  # it reports as partial. vm_unknown: it couldn't read the VM's state.
+  # guest_unreachable: the agent in the VM didn't answer (`detail` says
+  # how: timeout, not_connected, disconnected). guest_error: it answered
+  # with an error (`detail`). guest_invalid: its answer couldn't be used.
+  @reasons ~w(vm_unknown guest_unreachable guest_error guest_invalid)
+
   @specs %{
     "op.accepted" => [op_id: {:uuid, required: true}],
     "op.log" => [
@@ -44,12 +68,9 @@ defmodule ForemanProtocol.Event do
              {{:object,
                cpus: {:positive_integer, required: true},
                memory_mb: {:positive_integer, required: true}}, []},
-           containers:
-             {{:list,
-               {:object,
-                id: {:string, required: true},
-                service: {:string, required: true},
-                state: {:string, required: true}}}, default: []}}}, required: true}
+           reason: {{:enum, @reasons}, []},
+           detail: {:string, []},
+           containers: {{:list, @container}, default: []}}}, required: true}
     ],
     # The box's firewall, when it changes between joins (see the join's
     # fields of the same names).
@@ -125,6 +146,9 @@ defmodule ForemanProtocol.Event do
 
   def types, do: Map.keys(@specs)
   def env_states, do: @env_states
+
+  @doc "The schema of a container in `box.inventory`, for the box to check a guest's with."
+  def container_spec, do: @container
 
   @spec new(String.t(), map()) :: {:ok, t()} | {:error, term()}
   def new(type, payload) do

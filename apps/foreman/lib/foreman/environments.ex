@@ -1515,6 +1515,9 @@ defmodule Foreman.Environments do
     Phoenix.PubSub.broadcast(Foreman.PubSub, "boxes", {:orphans, box_id, orphans})
     :persistent_term.put({__MODULE__, :orphans, box_id}, orphans)
 
+    # What's in each one, for its page to say why it's partly running.
+    Foreman.Containers.record(box_id, Map.take(by_id, MapSet.to_list(known)))
+
     Enum.each(envs, &reconcile_entry(&1, by_id[&1.id]))
     :ok
   end

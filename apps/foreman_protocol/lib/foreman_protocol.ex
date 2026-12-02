@@ -29,7 +29,10 @@ defmodule ForemanProtocol do
   # 11: environments move between boxes. The join reports where the box
   # takes moves in (`move`) and what a moving VM has to match there;
   # commands that boot a VM carry its `net_slot`.
-  @version 11
+  # 12: inventory says what's wrong with a container (its exit code, a
+  # failing health check, Docker's error, an out-of-memory kill, when it
+  # stopped), and why the box couldn't see inside a VM (`reason`).
+  @version 12
 
   # Usually the protocol before this one is accepted too. Protocol 5
   # agents run environments on the box's shared Docker, which protocol 6

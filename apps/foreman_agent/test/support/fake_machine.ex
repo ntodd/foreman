@@ -241,6 +241,7 @@ defmodule ForemanAgent.Test.FakeMachine do
   @impl true
   def inventory_state(env_id, config) do
     cond do
+      state = opts()[:inventory_state] -> state
       running?(env_id, config) -> :running
       at = opts()[:oom_killed_at] -> {:oom_kill, at}
       true -> :stopped

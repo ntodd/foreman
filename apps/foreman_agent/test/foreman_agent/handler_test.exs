@@ -135,4 +135,68 @@ defmodule ForemanAgent.HandlerTest do
     assert {:ok, %{"requested" => true}} = Handler.handle(cmd, fn _, _ -> :ok end)
     assert File.exists?(config.restart_request)
   end
+
+  describe "inventory in a VM" do
+    @env_id "6f1c1d1e-9a3b-4c1f-8f5e-2d7a9b0c1e2f"
+    @app String.duplicate("a", 64)
+    @neon String.duplicate("b", 64)
+
+    setup do
+      previous = ForemanAgent.Config.get()
+      on_exit(fn -> ForemanAgent.Config.put(previous) end)
+      ForemanAgent.Config.put(%{previous | mode: :guest})
+
+      labels = fn service ->
+        %{
+          "foreman.env_id" => @env_id,
+          "foreman.slug" => "storefront-3",
+          "com.docker.compose.service" => service
+        }
+      end
+
+      stub(DockerMock, :list_containers, fn ["foreman.env_id"] ->
+        {:ok,
+         [
+           %{
+             "Id" => @app,
+             "State" => "running",
+             "Status" => "Up 3 minutes",
+             "Labels" => labels.("app")
+           },
+           %{
+             "Id" => @neon,
+             "State" => "restarting",
+             "Status" => "Restarting (1) 4 seconds ago",
+             "Labels" => labels.("neon-local")
+           }
+         ]}
+      end)
+
+      :ok
+    end
+
+    test "asks Docker about the containers that aren't right, and only those" do
+      expect(DockerMock, :inspect_container, fn @neon ->
+        {:ok, %{"State" => %{"Error" => "", "FinishedAt" => "2026-12-01T15:21:40Z"}}}
+      end)
+
+      assert {:ok, [%{state: "partial", containers: [app, neon]}]} = Handler.inventory()
+      assert app == %{id: @app, service: "app", state: "running"}
+
+      assert neon == %{
+               id: @neon,
+               service: "neon-local",
+               state: "restarting",
+               exit_code: 1,
+               finished_at: DateTime.to_unix(~U[2026-12-01 15:21:40Z])
+             }
+    end
+
+    test "still reports a container Docker can't say more about" do
+      stub(DockerMock, :inspect_container, fn _ -> {:error, {:http, 404, %{}}} end)
+
+      assert {:ok, [%{containers: [_, neon]}]} = Handler.inventory()
+      assert neon == %{id: @neon, service: "neon-local", state: "restarting", exit_code: 1}
+    end
+  end
 end

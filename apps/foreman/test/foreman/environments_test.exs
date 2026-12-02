@@ -821,6 +821,51 @@ defmodule Foreman.EnvironmentsTest do
       assert_receive {:dispatch, %Command{type: "env.start"}}
     end
 
+    test "keeps what the box says about the containers, for its own live environments only",
+         %{env: env, box: box} do
+      elsewhere = environment_fixture(box: box_fixture())
+      gone = environment_fixture(box: box, destroyed_at: DateTime.utc_now())
+      neon = %{id: "c2", service: "neon-local", state: "restarting", exit_code: 1}
+
+      entries =
+        for e <- [elsewhere, gone],
+            do: %{env_id: e.id, slug: e.slug, state: "running", containers: []}
+
+      event =
+        event!("box.inventory", %{
+          environments: [
+            %{env_id: env.id, slug: env.slug, state: "partial", containers: [neon]} | entries
+          ]
+        })
+
+      assert :ok = Agents.handle_event(box.id, event)
+
+      assert %{state: "partial", containers: [^neon]} =
+               Foreman.Containers.for_environment(env.id)
+
+      assert Foreman.Containers.for_environment(elsewhere.id) == nil
+      assert Foreman.Containers.for_environment(gone.id) == nil
+    end
+
+    test "keeps why the box couldn't see inside a VM", %{env: env, box: box} do
+      Environments.reconcile_inventory(box.id, [
+        %{
+          env_id: env.id,
+          slug: env.slug,
+          state: "partial",
+          reason: "guest_error",
+          detail: "couldn't list containers",
+          containers: []
+        }
+      ])
+
+      assert %{reason: "guest_error", detail: "couldn't list containers"} =
+               Foreman.Containers.for_environment(env.id)
+
+      Environments.reconcile_inventory(box.id, [])
+      assert Foreman.Containers.for_environment(env.id) == nil
+    end
+
     test "recreates one that's gone from the box", %{env: env, box: box} do
       Environments.reconcile_inventory(box.id, [])
       assert_receive {:dispatch, %Command{type: "env.create", payload: %{env_id: id}}}

@@ -29,6 +29,7 @@ defmodule Foreman.Application do
       Foreman.Operations.LogBuffer,
       Foreman.Capacity.Tracker,
       Foreman.Ports,
+      Foreman.Containers,
       {DynamicSupervisor, name: Foreman.Environments.Supervisor, strategy: :one_for_one},
       {Oban, Application.fetch_env!(:foreman, Oban)},
       Foreman.Setup,

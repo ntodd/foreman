@@ -28,12 +28,8 @@ defmodule ForemanProtocol.ProtocolV11Test do
     "pool" => "10.250"
   }
 
-  test "this build speaks protocol 11 and still accepts 6" do
-    assert ForemanProtocol.version() == 11
-    assert ForemanProtocol.compatible?(10)
+  test "this build accepts protocol 11" do
     assert ForemanProtocol.compatible?(11)
-    assert ForemanProtocol.compatible?(6)
-    refute ForemanProtocol.compatible?(12)
   end
 
   test "the join says where moves come in and what they need to match" do
