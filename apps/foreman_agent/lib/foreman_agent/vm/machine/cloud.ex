@@ -44,7 +44,7 @@ defmodule ForemanAgent.VM.Machine.Cloud do
     # a running VM's, which the helper leaves running.
     unless running?(env_id, config), do: Enum.each([paths.api, paths.vsock], &File.rm/1)
 
-    case Helper.start(config, env_id, spec) do
+    case changing_slot(env_id, config, fn -> Helper.start(config, env_id, spec) end) do
       {:ok, _} -> :ok
       {:error, message} -> {:error, "couldn't start the environment's VM: #{message}"}
     end
@@ -270,7 +270,7 @@ defmodule ForemanAgent.VM.Machine.Cloud do
 
   @impl true
   def kill(env_id, config) do
-    case Helper.stop(config, env_id) do
+    case changing_slot(env_id, config, fn -> Helper.stop(config, env_id) end) do
       {:ok, _} -> :ok
       {:error, message} -> {:error, "couldn't stop the environment's VM: #{message}"}
     end
@@ -291,7 +291,7 @@ defmodule ForemanAgent.VM.Machine.Cloud do
       Integer.to_string(spec.net_slot)
     ]
 
-    with {:ok, _} <- Helper.request(config, args),
+    with {:ok, _} <- changing_slot(env_id, config, fn -> Helper.request(config, args) end),
          :ok <- wait_for(paths.api, 50) do
       body = %{"receiver_url" => "unix:" <> Path.join(paths.dir, "migrate.sock")}
 
@@ -333,15 +333,87 @@ defmodule ForemanAgent.VM.Machine.Cloud do
 
   @impl true
   def reserve(env_id, slot, config) do
-    case Helper.reserve(config, env_id, slot) do
+    case changing_slot(env_id, config, fn -> Helper.reserve(config, env_id, slot) end) do
       {:ok, _} -> :ok
       {:error, message} -> {:error, "couldn't hold the environment's address: #{message}"}
     end
   end
 
+  # The slot changes only when this agent asks the helper to start,
+  # receive, reserve, stop or release the VM, and each of those forgets
+  # it. Asking again now and then covers anything else, at one helper
+  # request per VM rather than one per inventory.
+  @slot_table __MODULE__.Slots
+  @slot_ttl_ms 600_000
+
+  @impl true
+  def net_slot(env_id, config) do
+    key = {config.vmctl_socket, env_id}
+    now = System.monotonic_time(:millisecond)
+
+    case lookup_slot(key) do
+      {slot, at} when now - at < @slot_ttl_ms ->
+        slot
+
+      _ ->
+        case Helper.tap(config, env_id) do
+          {:ok, "fm-vm" <> n} ->
+            remember_slot(key, String.to_integer(n), now)
+
+          {:error, "the environment has no address"} ->
+            remember_slot(key, nil, now)
+
+          _ ->
+            nil
+        end
+    end
+  end
+
+  defp lookup_slot(key) do
+    case :ets.lookup(slot_table(), key) do
+      [{_, slot, at}] -> {slot, at}
+      [] -> nil
+    end
+  end
+
+  defp remember_slot(key, slot, at) do
+    :ets.insert(slot_table(), {key, slot, at})
+    slot
+  end
+
+  # A helper request that can change the VM's slot. What an inventory
+  # read while it ran is forgotten after it, as well as before.
+  defp changing_slot(env_id, config, request) do
+    forget_slot(env_id, config)
+
+    try do
+      request.()
+    after
+      forget_slot(env_id, config)
+    end
+  end
+
+  defp forget_slot(env_id, config), do: :ets.delete(slot_table(), {config.vmctl_socket, env_id})
+
+  defp slot_table do
+    if :ets.whereis(@slot_table) == :undefined do
+      # Owned by a process of its own, so it outlives whichever caller
+      # made it.
+      owner = spawn(fn -> Process.sleep(:infinity) end)
+
+      try do
+        :ets.new(@slot_table, [:named_table, :public, heir: owner])
+      rescue
+        ArgumentError -> :ok
+      end
+    end
+
+    @slot_table
+  end
+
   @impl true
   def release(env_id, config) do
-    case Helper.release(config, env_id) do
+    case changing_slot(env_id, config, fn -> Helper.release(config, env_id) end) do
       {:ok, _} ->
         for kind <- [:api, :vsock], do: File.rm(VM.socket_pin(config, env_id, kind))
         :ok

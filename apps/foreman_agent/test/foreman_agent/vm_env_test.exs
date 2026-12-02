@@ -1260,6 +1260,27 @@ defmodule ForemanAgent.VMEnvTest do
       assert {:ok, _} = ForemanProtocol.Event.new("box.inventory", %{environments: [entry]})
     end
 
+    test "inventory says which address slot the VM holds on the box", ctx do
+      FakeMachine.reconfigure(net_slots: %{@env => 7})
+      on_exit(fn -> FakeMachine.reconfigure(net_slots: nil) end)
+
+      assert {:ok, [%{net_slot: 7} = entry]} = Status.inventory(ctx.config)
+      assert {:ok, _} = ForemanProtocol.Event.new("box.inventory", %{environments: [entry]})
+    end
+
+    test "inventory leaves the slot out for a VM that holds none", ctx do
+      assert {:ok, [entry]} = Status.inventory(ctx.config)
+      refute Map.has_key?(entry, :net_slot)
+    end
+
+    test "inventory says the slot a stopped VM still holds", ctx do
+      FakeMachine.kill(@env, ctx.config)
+      FakeMachine.reconfigure(net_slots: %{@env => 3})
+      on_exit(fn -> FakeMachine.reconfigure(net_slots: nil) end)
+
+      assert {:ok, [%{state: "stopped", net_slot: 3}]} = Status.inventory(ctx.config)
+    end
+
     test "inventory shows a stopped VM as stopped", ctx do
       FakeMachine.kill(@env, ctx.config)
 

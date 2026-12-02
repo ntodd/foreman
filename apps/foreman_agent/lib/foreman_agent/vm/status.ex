@@ -52,24 +52,35 @@ defmodule ForemanAgent.VM.Status do
       {:ok, %{"slug" => slug} = record} ->
         base = %{env_id: env_id, slug: slug, containers: []}
 
-        case machine.inventory_state(env_id, config) do
-          :running ->
-            with_size(guest_entry(env_id, slug, base, config), VM.boot_size(record))
-
-          :unknown ->
-            Map.merge(base, %{state: "partial", reason: "vm_unknown"})
-
-          {:oom_kill, at} ->
-            Map.merge(base, %{state: "stopped", oom_killed_at: at})
-
-          :stopped ->
-            if VM.suspended?(config, env_id),
-              do: with_size(Map.put(base, :state, "suspended"), VM.resume_size(record, config)),
-              else: Map.put(base, :state, "stopped")
-        end
+        env_id
+        |> state_entry(slug, record, base, config, machine)
+        |> with_slot(machine.net_slot(env_id, config))
 
       {:error, :none} ->
         nil
+    end
+  end
+
+  # Protocol 13: the address slot the VM holds here, which a VM started
+  # before slots picked for itself.
+  defp with_slot(entry, nil), do: entry
+  defp with_slot(entry, slot), do: Map.put(entry, :net_slot, slot)
+
+  defp state_entry(env_id, slug, record, base, config, machine) do
+    case machine.inventory_state(env_id, config) do
+      :running ->
+        with_size(guest_entry(env_id, slug, base, config), VM.boot_size(record))
+
+      :unknown ->
+        Map.merge(base, %{state: "partial", reason: "vm_unknown"})
+
+      {:oom_kill, at} ->
+        Map.merge(base, %{state: "stopped", oom_killed_at: at})
+
+      :stopped ->
+        if VM.suspended?(config, env_id),
+          do: with_size(Map.put(base, :state, "suspended"), VM.resume_size(record, config)),
+          else: Map.put(base, :state, "stopped")
     end
   end
 

@@ -173,4 +173,71 @@ defmodule Foreman.MoveGroupsTest do
       assert NetSlots.ensure!(env).net_slot == env.net_slot
     end
   end
+
+  # Protocol 13: VMs started before 0.9.0 picked their own slot on their
+  # box, so the box's word is what counts.
+  describe "the slot a box says a VM holds" do
+    setup do
+      user = user_fixture()
+      %{user: user, box: box(@move, owner_user_id: user.id, protocol_version: 13)}
+    end
+
+    defp held(env, slot, state \\ "running") do
+      entry = %{env_id: env.id, slug: env.slug, state: state, containers: []}
+      entry = if slot, do: Map.put(entry, :net_slot, slot), else: entry
+      entry
+    end
+
+    defp report(box, entries), do: :ok = Environments.reconcile_inventory(box.id, entries)
+
+    test "is recorded, and an environment without a slot takes it", ctx do
+      env = environment_fixture(user: ctx.user, box: ctx.box)
+      report(ctx.box, [held(env, 4)])
+      assert %{observed_net_slot: 4, net_slot: 4} = Repo.reload!(env)
+    end
+
+    test "replaces a slot the environment was given but its VM isn't on", ctx do
+      env = environment_fixture(user: ctx.user, box: ctx.box, net_slot: 0)
+      report(ctx.box, [held(env, 1)])
+      assert %{observed_net_slot: 1, net_slot: 1} = Repo.reload!(env)
+    end
+
+    test "isn't taken from another environment that has it", ctx do
+      other = environment_fixture(user: ctx.user, net_slot: 4)
+      env = environment_fixture(user: ctx.user, box: ctx.box)
+      report(ctx.box, [held(env, 4)])
+      assert %{observed_net_slot: 4, net_slot: nil} = Repo.reload!(env)
+      assert Repo.reload!(other).net_slot == 4
+    end
+
+    test "is forgotten when the box says the VM holds none", ctx do
+      env = environment_fixture(user: ctx.user, box: ctx.box, net_slot: 4, observed_net_slot: 4)
+      report(ctx.box, [held(env, nil, "stopped")])
+      assert %{observed_net_slot: nil, net_slot: 4} = Repo.reload!(env)
+    end
+
+    test "is left alone by a box too old to say", ctx do
+      old = box(@move, owner_user_id: ctx.user.id, protocol_version: 12)
+      env = environment_fixture(user: ctx.user, box: old, observed_net_slot: 2)
+      report(old, [held(env, nil)])
+      assert %{observed_net_slot: 2, net_slot: nil} = Repo.reload!(env)
+    end
+
+    test "is never handed to another environment", ctx do
+      environment_fixture(user: ctx.user, observed_net_slot: 0)
+      environment_fixture(user: ctx.user, net_slot: 1)
+      assert NetSlots.next_free() == 2
+    end
+
+    test "is the one an environment without a slot gets when it boots, if it's free", ctx do
+      env = environment_fixture(user: ctx.user, box: ctx.box, observed_net_slot: 5)
+      assert NetSlots.ensure!(env).net_slot == 5
+    end
+
+    test "isn't, when another environment has it; it gets a free one instead", ctx do
+      environment_fixture(user: ctx.user, net_slot: 0)
+      env = environment_fixture(user: ctx.user, box: ctx.box, observed_net_slot: 0)
+      assert NetSlots.ensure!(env).net_slot == 1
+    end
+  end
 end

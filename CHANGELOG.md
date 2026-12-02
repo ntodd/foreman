@@ -2,6 +2,18 @@
 
 What's new and what's fixed in each Foreman release. Each version's GitHub release starts with its entry here, followed by the protocol it speaks and the migrations it runs. [Upgrading](docs/setup/upgrading.md) covers how to upgrade.
 
+## 0.9.1
+
+### Fixed
+
+- Moving an environment with its memory failed with "address slot 0 is another environment's" when its VM had started before 0.9.0, or when the box it was going to had another VM on that slot. Boxes now say which address slot each VM holds, and Foreman goes by that: an environment keeps the slot its VM has when no other environment has it, and a move only takes the memory along when that slot is free on the other box. Otherwise it moves without its memory, and Move to… says why. An environment gets a slot of its own the next time it's stopped and started.
+
+### Upgrading
+
+- Protocol 13 (0.9.0 spoke 12). Upgrade the control plane before the agents. Once boxes run 0.9.1 agents, the control plane can't go back to an older release.
+- One migration runs on boot. Back up first.
+- Until both boxes run the 0.9.1 agent, a move between them leaves the memory behind.
+
 ## 0.9.0 (2026-12-02)
 
 ### New

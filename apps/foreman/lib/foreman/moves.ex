@@ -20,8 +20,13 @@ defmodule Foreman.Moves do
   - suspended: `suspended`, its disks and saved memory, between boxes in
     the same move group; `cold` to any other, leaving its memory behind,
     so it arrives stopped;
-  - running: stopped first, moved `cold`, and started again on the new
-    box (`start_after`).
+  - running: `live`, between boxes in the same move group; to any other,
+    stopped first, moved `cold`, and started again on the new box
+    (`start_after`).
+
+  Moving with its memory keeps the VM's network address, so it needs the
+  address slot its box says the VM holds to be the environment's own and
+  free on the box it goes to (`kind/2`). When it isn't, it moves cold.
 
   A move someone asks for doesn't change the box the environment prefers,
   unless they ask for that too (`prefer: true`), and leaves it away until
@@ -114,7 +119,7 @@ defmodule Foreman.Moves do
          :ok <- usable(scope, env, to),
          :ok <- online(from),
          :ok <- online(to),
-         {:ok, kind} <- kind(from, to),
+         {:ok, kind} <- move_kind(env, to),
          :ok <- fits(env, to),
          {:ok, mode, stop_first?} <- mode(env, kind) do
       move =
@@ -185,14 +190,75 @@ defmodule Foreman.Moves do
     if Boxes.online?(box.id), do: :ok, else: {:error, "#{box.name} is offline"}
   end
 
-  defp kind(from, to) do
-    case Boxes.move_kind(from, to) do
-      nil ->
+  defp move_kind(env, to) do
+    case kind(env, to) do
+      {nil, _} ->
         {:error, "#{to.name} takes no moves: its agent has no tailnet address to take them on"}
 
-      kind ->
+      {kind, _why} ->
         {:ok, kind}
     end
+  end
+
+  @doc """
+  How the environment (with its `box`) would move to `to`: `{:live, nil}`,
+  with its memory; `{:cold, why}`, without it, where `why` says what keeps
+  it from taking its memory when the two boxes could (nil when they
+  can't); or `{nil, nil}` when `to` takes no moves.
+  """
+  def kind(%Environment{box: %Box{} = from} = env, %Box{} = to) do
+    case Boxes.move_kind(from, to) do
+      :live ->
+        case memory_slot(env, to) do
+          {:ok, _slot} -> {:live, nil}
+          {:error, why} -> {:cold, why}
+        end
+
+      kind ->
+        {kind, nil}
+    end
+  end
+
+  # The slot a VM moving with its memory keeps: the one its box says it
+  # holds, which has to be the environment's own (or free to become so)
+  # and not held by another VM on the box it goes to.
+  defp memory_slot(env, to) do
+    slot = env.observed_net_slot
+
+    cond do
+      old = Enum.find([env.box, to], &(not says_slots?(&1))) ->
+        {:error, "It can't keep its memory until #{old.name} runs a newer agent."}
+
+      is_nil(slot) ->
+        {:error,
+         "It can't keep its memory: its box hasn't said which network address its VM has."}
+
+      NetSlots.taken?(slot, env.id) ->
+        {:error,
+         "It can't keep its memory: another environment has its VM's network address now. " <>
+           "It gets one of its own the next time it's stopped and started."}
+
+      other = holder(to, slot, env.id) ->
+        {:error,
+         "It can't keep its memory there: #{other.slug} on #{to.name} has the same " <>
+           "network address until it's next stopped and started."}
+
+      true ->
+        {:ok, slot}
+    end
+  end
+
+  # Protocol 13: a box says which slot each of its VMs holds.
+  defp says_slots?(%Box{protocol_version: v}), do: is_integer(v) and v >= 13
+
+  defp holder(to, slot, env_id) do
+    Repo.one(
+      from e in Environment,
+        where:
+          e.box_id == ^to.id and is_nil(e.destroyed_at) and e.observed_net_slot == ^slot and
+            e.id != ^env_id,
+        limit: 1
+    )
   end
 
   defp fits(env, to) do
@@ -229,7 +295,7 @@ defmodule Foreman.Moves do
   # -- the transfer --------------------------------------------------------
 
   defp begin_transfer(env, move) do
-    env = NetSlots.ensure!(env)
+    env = with_slot(env, move.mode)
 
     for {action, box_id} <- [{"move_in", move.to_box_id}, {"move_out", move.from_box_id}] do
       Operations.create!(%{
@@ -259,6 +325,18 @@ defmodule Foreman.Moves do
 
     Environments.update_env!(env, %{observed_state: "moving", status_message: nil})
   end
+
+  # A VM that moves with its memory keeps the slot it holds (checked when
+  # the move was planned; the box it goes to refuses it if that's changed
+  # since). One that moves cold boots on its own slot there.
+  defp with_slot(env, mode) when mode in ["suspended", "live"] do
+    case NetSlots.adopt(env, env.observed_net_slot) do
+      {:ok, env} -> env
+      :error -> env
+    end
+  end
+
+  defp with_slot(env, _mode), do: NetSlots.ensure!(env)
 
   defp send_transfer(move) do
     for id <- [move.in_op_id, move.out_op_id], op = Operations.get(id), do: dispatch(op)
@@ -697,7 +775,7 @@ defmodule Foreman.Moves do
   @wait_at_most_s 3600
 
   defp ready_to_go?(%Environment{observed_state: "running"} = env) do
-    with :live <- Boxes.move_kind(env.box, env.preferred_box),
+    with {:live, _} <- kind(env, env.preferred_box),
          true <- quiet?(env) or waited_long_enough?(env) do
       :persistent_term.erase({__MODULE__, :waiting, env.id})
       true

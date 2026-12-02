@@ -215,7 +215,8 @@ defmodule Foreman.MovesDrainTest do
           box: ctx.spare,
           preferred_box_id: ctx.home.id,
           desired_state: "running",
-          observed_state: "running"
+          observed_state: "running",
+          observed_net_slot: 5
         )
         |> Ecto.Changeset.change(return_home: true)
         |> Repo.update!()

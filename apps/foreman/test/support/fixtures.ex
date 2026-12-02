@@ -122,7 +122,10 @@ defmodule Foreman.Fixtures do
       destroyed_at: Map.get(attrs, :destroyed_at),
       devcontainer_service: "app",
       services: ["app", "db"],
-      feature_version: Map.get(attrs, :feature_version)
+      feature_version: Map.get(attrs, :feature_version),
+      net_slot: Map.get(attrs, :net_slot),
+      observed_net_slot: Map.get(attrs, :observed_net_slot),
+      vm_size: Map.get(attrs, :vm_size)
     }
     |> Repo.insert!()
   end

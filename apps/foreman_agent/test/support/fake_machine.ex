@@ -267,6 +267,10 @@ defmodule ForemanAgent.Test.FakeMachine do
     opts()[:release] || kill(env_id, config)
   end
 
+  # What `configure/1`'s `:net_slots` (env id => slot) says.
+  @impl true
+  def net_slot(env_id, _config), do: (opts()[:net_slots] || %{})[env_id]
+
   @impl true
   def usage(env_ids, _config) do
     for env_id <- env_ids, running?(env_id, nil), into: %{} do

@@ -57,6 +57,7 @@ defmodule ForemanProtocol.Event do
       since_join_ms: {:integer, required: true},
       environments: {{:map_of, :uuid, {:list, :string}}, required: true}
     ],
+    # Protocol 13: `net_slot`, the address slot the VM holds on this box.
     "box.inventory" => [
       environments:
         {{:list,
@@ -70,6 +71,7 @@ defmodule ForemanProtocol.Event do
                memory_mb: {:positive_integer, required: true}}, []},
            reason: {{:enum, @reasons}, []},
            detail: {:string, []},
+           net_slot: {:net_slot, []},
            containers: {{:list, @container}, default: []}}}, required: true}
     ],
     # The box's firewall, when it changes between joins (see the join's

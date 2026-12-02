@@ -176,7 +176,9 @@ defmodule ForemanWeb.EnvironmentLive.Show do
   defp move_how(_env, _box, {:no, why}), do: {:no, "Can't: it #{why}."}
 
   defp move_how(env, box, :ok) do
-    case {env.observed_state, Boxes.move_kind(env.box, box)} do
+    {kind, why} = Moves.kind(env, box)
+
+    case {env.observed_state, kind} do
       {"stopped", _} ->
         {:ok, "Moves its disks."}
 
@@ -184,18 +186,21 @@ defmodule ForemanWeb.EnvironmentLive.Show do
         {:ok, "Keeps its saved memory."}
 
       {"suspended", _} ->
-        {:ok, "Leaves its saved memory behind, so it arrives stopped."}
+        {:ok, because("Leaves its saved memory behind, so it arrives stopped.", why)}
 
       {"running", :live} ->
         {:ok, "Keeps running. It pauses for a few seconds while it switches boxes."}
 
       {state, _} when state in ["running", "partial"] ->
-        {:ok, "Stops, moves, then starts again there."}
+        {:ok, because("Stops, moves, then starts again there.", why)}
 
       {state, _} ->
         {:no, "Can't now: it's #{state}. It has to be running, stopped or suspended."}
     end
   end
+
+  defp because(how, nil), do: how
+  defp because(how, why), do: how <> " " <> why
 
   @impl true
   def handle_event("dismiss_start", _, socket),
