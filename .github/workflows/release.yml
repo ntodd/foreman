@@ -36,6 +36,7 @@ jobs:
     outputs:
       version: ${{ steps.check.outputs.version }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check the tag and keys
         id: check
         env:
@@ -46,6 +47,8 @@ jobs:
           echo "$version" | grep -Eq '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' || { echo "::error::$GITHUB_REF_NAME isn't vX.Y.Z"; exit 1; }
           [ -n "$PUBLIC_KEY" ] || { echo "::error::Set the FOREMAN_RELEASE_PUBLIC_KEY variable"; exit 1; }
           [ "$HAS_PRIVATE_KEY" = true ] || { echo "::error::Set the FOREMAN_RELEASE_PRIVATE_KEY secret"; exit 1; }
+          # The release notes start with the version's changelog entry.
+          python3 -B scripts/changelog.py "$version" > /dev/null || { echo "::error::Add a $version entry to CHANGELOG.md"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   # A tag usually goes on a commit just merged to main, and that push runs
@@ -377,9 +380,14 @@ jobs:
             awk -v tag="$GITHUB_REF_NAME" '$0 == tag { print last; exit } { last = $0 }')
           protocol=$(protocol_of "$GITHUB_REF_NAME")
 
-          # What docs/setup/upgrading.md tells operators to check before
+          # The changelog entry (what's new and what's fixed), then what
+          # docs/setup/upgrading.md tells operators to check before
           # upgrading or rolling back.
           {
+            python3 -B scripts/changelog.py "$VERSION"
+            echo
+            echo "### Release details"
+            echo
             echo "Control plane images, with this release's agents inside: \`$image:$VERSION\` (SQLite) and \`$image:$VERSION-pg\` (Postgres)."
             echo
             if [ -z "$prev" ]; then
