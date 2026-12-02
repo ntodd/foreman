@@ -101,11 +101,17 @@ defmodule Foreman.Environments.NetSlots do
       raise "every address slot is taken"
   end
 
+  # Inside a transaction (a move being planned), a savepoint keeps a slot
+  # someone else just took from aborting it. Outside one (inventory, an
+  # environment's server) there's nothing to keep, and Postgres refuses a
+  # savepoint there.
   defp put(env, slot) do
+    opts = if Repo.in_transaction?(), do: [mode: :savepoint], else: []
+
     env
     |> Ecto.Changeset.change(net_slot: slot)
     |> Ecto.Changeset.unique_constraint(:net_slot, name: :environments_live_net_slot_index)
     |> Ecto.Changeset.unique_constraint(:net_slot, name: :environments_net_slot_index)
-    |> Repo.update(mode: :savepoint)
+    |> Repo.update(opts)
   end
 end

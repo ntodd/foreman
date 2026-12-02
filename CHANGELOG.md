@@ -2,6 +2,16 @@
 
 What's new and what's fixed in each Foreman release. Each version's GitHub release starts with its entry here, followed by the protocol it speaks and the migrations it runs. [Upgrading](docs/setup/upgrading.md) covers how to upgrade.
 
+## 0.9.2 (2026-12-02)
+
+### Fixed
+
+- On Postgres, 0.9.1 crashed a box's connection every time the box reported its inventory, so boxes went offline and online every second, and environments' servers crashed when they started. Saving an environment's address slot used a savepoint, which Postgres refuses outside a transaction. It only uses one inside a transaction now.
+
+### Upgrading
+
+- Protocol 13, the same as 0.9.1. No migrations.
+
 ## 0.9.1 (2026-12-02)
 
 ### Fixed
