@@ -240,6 +240,22 @@ defmodule ForemanAgent.VMEnvTest do
       assert sent == %{}
     end
 
+    # The slot is the box's business. A guest that booted on an older
+    # release refuses a command with one, as it does one with limits.
+    test "keeps the address slot out of the guest", ctx do
+      assert {:ok, _} = run(create(%{net_slot: 7}), ctx)
+      assert_receive {:guest, "env.create", sent}
+      refute Map.has_key?(sent, :net_slot)
+
+      assert {:ok, _} = run(command("env.start", %{net_slot: 7}), ctx)
+      assert_receive {:guest, "env.start", sent}
+      refute Map.has_key?(sent, :net_slot)
+
+      assert {:ok, _} = run(command("env.restart", %{mode: "all", net_slot: 7}), ctx)
+      assert_receive {:guest, "env.restart", sent}
+      refute Map.has_key?(sent, :net_slot)
+    end
+
     test "refuses a clone host the box doesn't allow, before making anything", ctx do
       assert {:error, "cloning from evil.example isn't allowed" <> _} =
                run(create(%{clone_url: "https://evil.example/x.git"}), ctx)

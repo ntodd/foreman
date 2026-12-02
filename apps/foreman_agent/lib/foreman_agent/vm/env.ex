@@ -433,8 +433,9 @@ defmodule ForemanAgent.VM.Env do
     # The limits size the VM, and nothing in it: Docker in the guest
     # refuses more CPUs than the VM has, which can be fewer than the
     # environment asked for. A running guest can still speak protocol 6,
-    # where a start or a stop with limits is refused.
-    cmd = %{cmd | payload: Map.delete(cmd.payload, :limits)}
+    # where a start or a stop with limits is refused. The address slot is
+    # the box's too, and a guest older than protocol 11 refuses that.
+    cmd = %{cmd | payload: Map.drop(cmd.payload, [:limits, :net_slot])}
 
     Link.run(Links.get(cmd.payload.env_id, ctx.config), cmd, log, opts)
   end

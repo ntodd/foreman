@@ -2,6 +2,16 @@
 
 What's new and what's fixed in each Foreman release. Each version's GitHub release starts with its entry here, followed by the protocol it speaks and the migrations it runs. [Upgrading](docs/setup/upgrading.md) covers how to upgrade.
 
+## 0.9.3 (2026-12-02)
+
+### Fixed
+
+- Starting or restarting an environment whose VM booted on a release before 0.9.0 failed with `invalid command: [{"net_slot", "is not allowed"}]`. Once 0.9.1 gave such an environment its address slot, the box passed the slot on to the agent inside the VM, which is too old to know it. The box keeps the slot to itself now. To fix an environment that's already in error, stop it and start it.
+
+### Upgrading
+
+- Protocol 13, the same as 0.9.1. No migrations. The fix is in the box's agent, so it takes effect once boxes update to 0.9.3.
+
 ## 0.9.2 (2026-12-02)
 
 ### Fixed
