@@ -23,7 +23,7 @@ defmodule ForemanAgent.VMMoveTest do
 
   alias ForemanAgent.{Config, VM}
   alias ForemanAgent.Test.{FakeMachine, FakeTransfer}
-  alias ForemanAgent.VM.Move
+  alias ForemanAgent.VM.{Links, Move}
 
   @env "6f1c1d1e-9a3b-4c1f-8f5e-2d7a9b0c1e2f"
   @move "9b8a7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
@@ -34,6 +34,11 @@ defmodule ForemanAgent.VMMoveTest do
     saved = Config.get()
 
     on_exit(fn ->
+      # A move that arrives running leaves a link to its VM, for a socket
+      # in this test's directory. Left running, it would be the link the
+      # next test that boots this environment gets.
+      Links.stop(@env)
+      FakeMachine.kill(@env, nil)
       Config.put(saved)
       File.rm_rf(dir)
     end)
