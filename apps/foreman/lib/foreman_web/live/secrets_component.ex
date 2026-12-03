@@ -4,6 +4,9 @@ defmodule ForemanWeb.SecretsComponent do
   Values are write-only: the list shows names and who changed them last,
   and a value can be replaced or deleted but never shown. Below that, the
   names the scope picks up from the scopes above it, read-only.
+
+  `layout: "split"` puts those inherited names in a panel of their own
+  beside the list, for a page that gives secrets its full width.
   """
   use ForemanWeb, :live_component
 
@@ -28,6 +31,7 @@ defmodule ForemanWeb.SecretsComponent do
      |> assign(:inherited, list_inherited_secrets(socket))
      |> assign_new(:repos, fn -> [] end)
      |> assign_new(:description, fn -> nil end)
+     |> assign_new(:layout, fn -> "stacked" end)
      |> assign_new(:form, fn -> blank_form(socket) end)
      |> assign_new(:editing, fn -> nil end)}
   end
@@ -43,7 +47,12 @@ defmodule ForemanWeb.SecretsComponent do
   @impl true
   def render(assigns) do
     ~H"""
-    <div id={@id}>
+    <div
+      id={@id}
+      class={
+        @layout == "split" && "card-grid grid-cols-1 items-start lg:grid-cols-[minmax(0,1fr)_20rem]"
+      }
+    >
       <.panel title={@title}>
         <:subtitle :if={@description}>{@description}</:subtitle>
 
@@ -173,27 +182,70 @@ defmodule ForemanWeb.SecretsComponent do
         <%!-- Two hyphens: a secret's name can't have one, so its row's id
              can't collide with this. --%>
         <div
-          :if={@inherited != []}
+          :if={@layout != "split" and @inherited != []}
           id={"#{@id}--inherited"}
           class="-mx-5 -mb-5 mt-5 border-t border-line"
         >
           <p class="px-5 pt-3 text-xs font-medium text-ink-2">
             Inherited from higher levels
           </p>
-          <ul class="divide-y divide-line">
-            <li
-              :for={secret <- @inherited}
-              id={"#{@id}--inherited-#{secret.scope}-#{secret.name}"}
-              class="flex items-center gap-3 px-5 py-2"
-            >
-              <.icon name="hero-key-mini" class="size-4 shrink-0 text-ink-3" />
-              <p class="min-w-0 flex-1 break-all font-mono text-[13px] text-ink-2">{secret.name}</p>
-              <.badge size="sm">{level_label(secret.scope)}</.badge>
-            </li>
-          </ul>
+          <.inherited_list id={@id} inherited={@inherited} secrets={@secrets} />
         </div>
       </.panel>
+
+      <.panel
+        :if={@layout == "split"}
+        id={"#{@id}--inherited"}
+        title="Inherited from higher levels"
+        padded={false}
+      >
+        <:subtitle>A secret with the same name here overrides these.</:subtitle>
+        <.inherited_list
+          :if={@inherited != []}
+          id={@id}
+          inherited={@inherited}
+          secrets={@secrets}
+        />
+        <p :if={@inherited == []} class="px-5 py-4 text-sm text-ink-3">
+          This {level_noun(@scope_name)} doesn't inherit any secrets.
+        </p>
+      </.panel>
     </div>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :inherited, :list, required: true
+  attr :secrets, :list, required: true, doc: "this level's own, which override the same names"
+
+  defp inherited_list(assigns) do
+    assigns = assign(assigns, :own, MapSet.new(assigns.secrets, & &1.name))
+
+    ~H"""
+    <ul class="divide-y divide-line">
+      <li
+        :for={secret <- @inherited}
+        id={"#{@id}--inherited-#{secret.scope}-#{secret.name}"}
+        class="flex items-center gap-3 px-5 py-2"
+      >
+        <.icon name="hero-key-mini" class="size-4 shrink-0 text-ink-3" />
+        <p class={[
+          "min-w-0 flex-1 break-all font-mono text-[13px]",
+          if(secret.name in @own, do: "text-ink-3", else: "text-ink-2")
+        ]}>
+          {secret.name}
+        </p>
+        <span
+          :if={secret.name in @own}
+          data-role="overridden"
+          title="The secret with the same name here is used instead."
+          class="shrink-0 text-xs text-ink-3"
+        >
+          Overridden
+        </span>
+        <.badge size="sm">{level_label(secret.scope)}</.badge>
+      </li>
+    </ul>
     """
   end
 
@@ -278,6 +330,10 @@ defmodule ForemanWeb.SecretsComponent do
 
     listed ++ unlisted
   end
+
+  defp level_noun("environment"), do: "environment"
+  defp level_noun("repo"), do: "repo"
+  defp level_noun(_), do: "level"
 
   defp level_label("owner"), do: "Owner"
   defp level_label("repo"), do: "Repo"

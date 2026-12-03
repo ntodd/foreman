@@ -466,6 +466,79 @@ defmodule ForemanWeb.CoreComponents do
   defp utc_text(at, _datetime), do: Calendar.strftime(at, "%b %-d, %Y %H:%M UTC")
 
   @doc """
+  Renders a row of tabs under a page header, on a hairline that runs the
+  width of the page. Pair with `tab/1` children. The tabs are links that
+  patch the URL, so a tab can be linked to and Back returns to the last
+  one.
+
+  ## Examples
+
+      <.tabs id="env-tabs" label="Environment sections">
+        <.tab id="env-tab-overview" patch={~p"/environments/1"} icon="hero-squares-2x2-mini" active>
+          Overview
+        </.tab>
+      </.tabs>
+  """
+  attr :id, :string, required: true
+  attr :label, :string, required: true
+  slot :inner_block, required: true
+
+  def tabs(assigns) do
+    ~H"""
+    <%!-- The hairline is an inset shadow, so the current tab's underline
+         paints over it and nothing hangs outside the scroll box. --%>
+    <nav
+      id={@id}
+      aria-label={@label}
+      class="flex gap-1 overflow-x-auto shadow-[inset_0_-1px_0_var(--color-line)]"
+    >
+      {render_slot(@inner_block)}
+    </nav>
+    """
+  end
+
+  @doc """
+  A tab inside `tabs/1`: icon, label, and an optional count. Like
+  `subnav_link/1`, the current tab is in ink rather than the accent, with
+  an ink underline; announced via `aria-current`.
+  """
+  attr :icon, :string, required: true
+  attr :count, :integer, default: nil
+  attr :active, :boolean, default: false
+  attr :rest, :global, include: ~w(id href navigate patch replace)
+  slot :inner_block, required: true
+
+  def tab(assigns) do
+    ~H"""
+    <.link
+      aria-current={@active && "page"}
+      class={[
+        "relative flex h-10 shrink-0 items-center gap-2 rounded-t-md px-3 text-sm transition-colors duration-150 focus-visible:outline-offset-[-2px]",
+        "after:absolute after:inset-x-1.5 after:bottom-0 after:h-0.5 after:rounded-full after:transition-colors after:duration-150",
+        if(@active,
+          do: "font-medium text-ink after:bg-ink",
+          else: "text-ink-2 hover:text-ink hover:after:bg-line-strong"
+        )
+      ]}
+      {@rest}
+    >
+      <.icon
+        name={@icon}
+        class={["size-4 shrink-0", if(@active, do: "text-ink", else: "text-ink-3")]}
+      />
+      {render_slot(@inner_block)}
+      <span
+        :if={@count}
+        data-role="count"
+        class="min-w-5 rounded-full bg-muted px-1.5 text-center text-xs/5 font-medium tabular-nums text-ink-2"
+      >
+        {@count}
+      </span>
+    </.link>
+    """
+  end
+
+  @doc """
   Renders a secondary section navigation: a horizontal, scrollable
   pill row on small screens that becomes a sticky vertical rail on
   desktop. Pair with `subnav_link/1` children.
