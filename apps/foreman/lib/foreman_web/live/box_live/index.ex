@@ -252,7 +252,7 @@ defmodule ForemanWeb.BoxLive.Index do
                 phx-value-kind={kind}
                 aria-pressed={to_string(@join.kind == kind)}
                 class={[
-                  "rounded-md px-3 py-1 text-xs font-medium transition-colors",
+                  "rounded-md px-3 py-1 text-xs font-medium transition-colors phx-click-loading:bg-muted",
                   if(@join.kind == kind,
                     do: "bg-subtle text-ink shadow-control",
                     else: "text-ink-2 hover:text-ink"

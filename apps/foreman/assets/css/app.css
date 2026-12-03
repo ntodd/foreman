@@ -473,6 +473,39 @@
   Foreman additions.
 */
 
+/* LiveView tracks the actual push and restores the control on reply.
+   Keep both labels in the grid so the button doesn't move during the push. */
+.request-pending { visibility: hidden; }
+.request-label, .request-pending { transition-property: none; }
+
+button:is(.phx-click-loading, .phx-submit-loading, .is-submitting) {
+  cursor: progress;
+}
+
+.request-button:is(.phx-click-loading, .phx-submit-loading, .is-submitting) {
+  opacity: 0.8;
+  pointer-events: auto;
+
+  .request-label { opacity: 0; }
+  .request-pending { visibility: visible; }
+
+  &:has(.request-pending) .request-label { visibility: hidden; }
+
+  &:not(:has(.request-pending))::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    width: 1em;
+    height: 1em;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: spin 650ms linear infinite;
+    pointer-events: none;
+  }
+}
+
 /* Build and container logs: a terminal surface that keeps its colors in
    both themes, wraps long lines, and scrolls on its own. */
 .log-view {

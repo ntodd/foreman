@@ -118,6 +118,25 @@ defmodule ForemanWeb.EnvironmentListTest do
       assert [%{action: "create"} | _] = Foreman.Operations.list_for_environment(failed.id)
     end
 
+    test "shows a queued stop on both pages until it is cancelled", %{conn: conn, running: env} do
+      {:ok, dashboard, _} = live(conn, ~p"/")
+      {:ok, detail, _} = live(conn, ~p"/environments/#{env.id}")
+
+      row = "#env-#{env.id}"
+      dashboard |> element("#{row} button[phx-click=stop]") |> render_click()
+
+      assert has_element?(dashboard, "#{row} [data-state=running]")
+      assert has_element?(dashboard, "#{row} [role=status]", "Stop queued")
+      assert has_element?(dashboard, "#{row} button[phx-click=stop][disabled]")
+      assert has_element?(detail, "button[phx-value-do=stop][disabled]")
+
+      detail |> element("#cancel-op") |> render_click()
+
+      refute has_element?(dashboard, "#{row} [role=status]", "Stop queued")
+      assert has_element?(dashboard, "#{row} button[phx-click=stop]:not([disabled])")
+      assert has_element?(detail, "button[phx-value-do=stop]:not([disabled])")
+    end
+
     test "ignores a state it doesn't know", %{conn: conn, running: r, stopped: s} do
       {:ok, view, _html} = live(conn, ~p"/?state=bogus")
 

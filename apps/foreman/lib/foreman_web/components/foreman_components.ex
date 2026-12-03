@@ -23,6 +23,24 @@ defmodule ForemanWeb.ForemanComponents do
 
   def busy?(state), do: state in ~w(pending creating starting stopping suspending destroying)
 
+  @doc "Shows the next queued lifecycle action alongside the observed state."
+  attr :operations, :list, required: true
+  attr :size, :string, default: "md"
+
+  def queued_action_badge(assigns) do
+    assigns = assign(assigns, :queued, Enum.find(assigns.operations, &(&1.status == "queued")))
+
+    ~H"""
+    <.badge :if={@queued} role="status" color="brand" dot size={@size}>
+      {action_label(@queued.action)} queued
+    </.badge>
+    """
+  end
+
+  # A local request can supersede a queued request made through an API grant.
+  def action_pending?(operations, action),
+    do: Enum.any?(operations, &(&1.action == action and is_nil(&1.api_grant_id)))
+
   @doc """
   Marks an environment that ran out of memory in the last day, beside its
   state. Its page says what happened.
@@ -490,6 +508,7 @@ defmodule ForemanWeb.ForemanComponents do
   def action_label("pull_rebuild"), do: "Pull and rebuild"
   def action_label("start"), do: "Start"
   def action_label("stop"), do: "Stop"
+  def action_label("suspend"), do: "Suspend"
   def action_label("destroy"), do: "Destroy"
   def action_label("restart_affected"), do: "Restart affected services"
   def action_label("restart_all"), do: "Restart everything"

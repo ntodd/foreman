@@ -619,6 +619,7 @@ defmodule Foreman.Environments do
 
         {:ok, op} ->
           Server.kick(env.id)
+          if transitional_state(op.action), do: broadcast(env)
           {:ok, op}
 
         error ->
@@ -1706,8 +1707,24 @@ defmodule Foreman.Environments do
   end
 
   def active_lifecycle(env_id) do
+    from o in active_lifecycle_operations(), where: o.environment_id == ^env_id
+  end
+
+  @doc "Active lifecycle actions, grouped by environment for the dashboard."
+  def active_lifecycles([]), do: %{}
+
+  def active_lifecycles(env_ids) do
+    from(o in active_lifecycle_operations(),
+      where: o.environment_id in ^env_ids,
+      select: {o.environment_id, map(o, [:action, :status, :api_grant_id])}
+    )
+    |> Repo.all()
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+  end
+
+  defp active_lifecycle_operations do
     from o in lifecycle_operations(),
-      where: o.environment_id == ^env_id and o.status in ["queued", "dispatched", "running"],
+      where: o.status in ["queued", "dispatched", "running"],
       order_by: [asc: o.inserted_at, asc: o.id]
   end
 

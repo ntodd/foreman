@@ -59,6 +59,7 @@ defmodule ForemanWeb.EnvironmentLive.Index do
 
     socket
     |> assign(:environments, envs)
+    |> assign(:lifecycle, Environments.active_lifecycles(Enum.map(envs, & &1.id)))
     |> assign(:env_counts, state_counts(envs))
     |> assign(:boxes, Enum.map(Boxes.usable_boxes(scope), &box_card(socket, &1, envs_by_box)))
     |> derive_list()
@@ -197,12 +198,14 @@ defmodule ForemanWeb.EnvironmentLive.Index do
   defp state_order, do: @state_order
 
   attr :env, :map, required: true
+  attr :operations, :list, required: true
   attr :class, :any, default: nil
 
   defp env_state(assigns) do
     ~H"""
     <div class={["flex flex-wrap items-center gap-1.5", @class]}>
       <.state_badge state={@env.observed_state} size="sm" />
+      <.queued_action_badge operations={@operations} size="sm" />
       <.oom_badge env={@env} />
       <.badge :if={@env.pending_restart} color="amber" size="sm">Restart pending</.badge>
     </div>
@@ -212,6 +215,7 @@ defmodule ForemanWeb.EnvironmentLive.Index do
   attr :id, :string, required: true
   attr :title, :string, default: nil
   attr :envs, :list, required: true
+  attr :lifecycle, :map, required: true
   attr :show_box, :boolean, required: true
   attr :owners, :boolean, required: true
 
@@ -231,6 +235,7 @@ defmodule ForemanWeb.EnvironmentLive.Index do
         <td></td>
       </tr>
       <tr :for={env <- @envs} id={"env-#{env.id}"} class="group">
+        <% operations = Map.get(@lifecycle, env.id, []) %>
         <td class="py-3 pl-5 pr-3">
           <div class="flex min-w-0 items-center gap-2.5">
             <span :if={@owners} data-role="owner" title={env.user.login} class="shrink-0">
@@ -248,7 +253,11 @@ defmodule ForemanWeb.EnvironmentLive.Index do
             <span class="font-mono">{env.branch}</span>
           </p>
           <%!-- A phone has no room for the State column. --%>
-          <.env_state env={env} class={["mt-1.5 sm:hidden", @owners && "pl-[34px]"]} />
+          <.env_state
+            env={env}
+            operations={operations}
+            class={["mt-1.5 sm:hidden", @owners && "pl-[34px]"]}
+          />
         </td>
         <td class="hidden truncate py-3 pr-3 text-ink-2 md:table-cell">
           {env.repo.full_name} <span class="text-ink-3">·</span>
@@ -258,7 +267,7 @@ defmodule ForemanWeb.EnvironmentLive.Index do
           {env.box.name}
         </td>
         <td class="hidden py-3 pr-3 sm:table-cell">
-          <.env_state env={env} />
+          <.env_state env={env} operations={operations} />
         </td>
         <td class="hidden truncate py-3 pr-3 2xl:table-cell">
           <code
@@ -278,6 +287,8 @@ defmodule ForemanWeb.EnvironmentLive.Index do
               icon="hero-play-mini"
               phx-click="start"
               phx-value-id={env.id}
+              pending_label="Starting…"
+              disabled={action_pending?(operations, "start")}
             >
               Start
             </.button>
@@ -288,6 +299,8 @@ defmodule ForemanWeb.EnvironmentLive.Index do
               data-confirm={"Retry #{env.slug}? #{fresh_clone_notice()}"}
               phx-click="retry"
               phx-value-id={env.id}
+              pending_label="Retrying…"
+              disabled={action_pending?(operations, "create")}
             >
               Retry
             </.button>
@@ -298,6 +311,8 @@ defmodule ForemanWeb.EnvironmentLive.Index do
               icon="hero-stop-mini"
               phx-click="stop"
               phx-value-id={env.id}
+              pending_label="Stopping…"
+              disabled={action_pending?(operations, "stop")}
             >
               Stop
             </.button>
@@ -545,6 +560,7 @@ defmodule ForemanWeb.EnvironmentLive.Index do
               id="my-environments"
               title={if @sectioned, do: "My environments"}
               envs={@mine}
+              lifecycle={@lifecycle}
               show_box={length(@list_boxes) > 1}
               owners={@sectioned}
             />
@@ -553,6 +569,7 @@ defmodule ForemanWeb.EnvironmentLive.Index do
               id="other-environments"
               title="Others"
               envs={@others}
+              lifecycle={@lifecycle}
               show_box={length(@list_boxes) > 1}
               owners={@sectioned}
             />

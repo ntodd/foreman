@@ -169,6 +169,7 @@ defmodule ForemanWeb.CoreComponents do
 
   attr :size, :string, default: "md", values: ~w(sm md)
   attr :icon, :string, default: nil, doc: "a leading heroicon name"
+  attr :pending_label, :string, default: nil, doc: "label while a button's request is in flight"
 
   attr :wrap, :boolean,
     default: false,
@@ -188,9 +189,19 @@ defmodule ForemanWeb.CoreComponents do
       """
     else
       ~H"""
-      <button class={[button_class(@variant, @size, @wrap), @class]} {@rest}>
-        <.icon :if={@icon} name={@icon} class="size-4 shrink-0" />
-        {render_slot(@inner_block)}
+      <button class={[button_class(@variant, @size, @wrap), "request-button", @class]} {@rest}>
+        <span class="grid">
+          <span class={[
+            "request-label col-start-1 row-start-1 inline-flex items-center justify-center gap-2",
+            @wrap && "text-left"
+          ]}>
+            <.icon :if={@icon} name={@icon} class="size-4 shrink-0" />
+            {render_slot(@inner_block)}
+          </span>
+          <span :if={@pending_label} class="request-pending col-start-1 row-start-1">
+            {@pending_label}
+          </span>
+        </span>
       </button>
       """
     end
@@ -207,7 +218,6 @@ defmodule ForemanWeb.CoreComponents do
       # can't keep; the pointer-events rule also stops the hover
       # treatment from firing on a control that will not respond.
       "disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50",
-      "phx-submit-loading:opacity-80 phx-click-loading:opacity-80",
       button_size_class(size, wrap),
       button_variant_class(variant)
     ]
@@ -271,12 +281,12 @@ defmodule ForemanWeb.CoreComponents do
       ~H"""
       <button
         type="button"
-        class={[icon_button_class(@size), @class]}
+        class={[icon_button_class(@size), "relative request-button", @class]}
         aria-label={@label}
         title={@label}
         {@rest}
       >
-        <.icon name={@icon} class={icon_button_icon_class(@size)} />
+        <.icon name={@icon} class={[icon_button_icon_class(@size), "request-label"]} />
       </button>
       """
     end
@@ -1133,7 +1143,7 @@ defmodule ForemanWeb.CoreComponents do
     <button
       type="button"
       role="menuitem"
-      class="group flex w-full items-start gap-3 rounded-lg px-2.5 py-2 text-left transition-colors duration-150 hover:bg-subtle focus-visible:bg-subtle focus-visible:outline-none disabled:cursor-not-allowed disabled:hover:bg-transparent"
+      class="group flex w-full items-start gap-3 rounded-lg px-2.5 py-2 text-left transition-colors duration-150 hover:bg-subtle focus-visible:bg-subtle focus-visible:outline-none disabled:cursor-not-allowed disabled:hover:bg-transparent phx-click-loading:opacity-70"
       {@rest}
     >
       <span
