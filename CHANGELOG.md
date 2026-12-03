@@ -2,6 +2,22 @@
 
 What's new and what's fixed in each Foreman release. Each version's GitHub release starts with its entry here, followed by the protocol it speaks and the migrations it runs. [Upgrading](docs/setup/upgrading.md) covers how to upgrade.
 
+## 0.9.4 (2026-12-03)
+
+### New
+
+- **Secrets have their own tab.** An environment's page is split into Overview and Secrets tabs, and Activity comes first on the overview, so a long list of secrets no longer pushes the log to the bottom of the page. The Secrets tab shows the environment's own secrets next to the ones it inherits and marks an inherited secret as "Overridden" when the environment sets its own. The tab is in the URL (`?tab=secrets`), so you can link to it. (#503)
+- **Buttons show they're working as soon as you click.** Start, Stop and Retry change to "Starting…", "Stopping…" and "Retrying…" right away, other buttons show a spinner, and an action picked from the Actions menu shows a spinner on the menu's button once the menu closes. An action waiting for its box shows next to the environment's state on its page and on the dashboard, and its button stays disabled until the action finishes, fails or is cancelled. Forms do the same, and clicking twice no longer sends the request twice. (#502)
+
+### Fixed
+
+- The "Secrets changed" warning listed every changed secret, which took several lines with many of them, and long names ran past the edge of the box on a phone. It names the first three now, with "and N more" to show the rest. (#503)
+- Panel titles sat at the top of their header instead of lining up with the header's buttons, for example on Resources, Box operations and Deployment. (#503)
+
+### Upgrading
+
+- Protocol 13, the same as 0.9.1. No migrations. Only the control plane changed, so boxes don't need to update.
+
 ## 0.9.3 (2026-12-02)
 
 ### Fixed
