@@ -189,8 +189,8 @@ defmodule ForemanWeb.PagesTest do
       Ecto.Changeset.change(env, pending_restart: true, pending_changes: ["NEON_API_KEY"])
     )
 
-    {:ok, view, html} = live(conn, ~p"/environments/#{env.id}")
-    assert html =~ "Secrets changed: NEON_API_KEY"
+    {:ok, view, _html} = live(conn, ~p"/environments/#{env.id}")
+    assert has_element?(view, "#pending-restart", "Secrets changed: NEON_API_KEY")
     assert has_element?(view, "button", "Restart affected")
     assert has_element?(view, "button", "Restart all")
 
@@ -283,7 +283,7 @@ defmodule ForemanWeb.PagesTest do
     {:ok, _} = Foreman.Secrets.put_secret(scope, "user", user, %{name: "MY_TOKEN", value: "u"})
     {:ok, _} = Foreman.Secrets.put_secret(scope, "environment", env, %{name: "OWN", value: "e"})
 
-    {:ok, view, _html} = live(conn, ~p"/environments/#{env.id}")
+    {:ok, view, _html} = live(conn, ~p"/environments/#{env.id}?tab=secrets")
 
     assert has_element?(view, "#env-secrets--inherited-owner-ORG_KEY", "Owner")
     assert has_element?(view, "#env-secrets--inherited-repo-DB_URL", "Repo")
@@ -325,7 +325,7 @@ defmodule ForemanWeb.PagesTest do
     {:ok, _} =
       Foreman.Secrets.put_secret(scope, "environment", env, %{"name" => "B", "value" => "2"})
 
-    {:ok, view, _html} = live(conn, ~p"/environments/#{env.id}")
+    {:ok, view, _html} = live(conn, ~p"/environments/#{env.id}?tab=secrets")
 
     view |> element("#env-secrets-A-promote-repo") |> render_click()
     assert render(view) =~ "Moved A to #{repo.full_name}&#39;s secrets"
@@ -356,7 +356,7 @@ defmodule ForemanWeb.PagesTest do
     {:ok, _} =
       Foreman.Secrets.put_secret(scope, "environment", env, %{"name" => "A", "value" => "1"})
 
-    {:ok, view, _html} = live(conn, ~p"/environments/#{env.id}")
+    {:ok, view, _html} = live(conn, ~p"/environments/#{env.id}?tab=secrets")
     view |> element("#env-secrets-A-promote-repo") |> render_click()
 
     assert render(view) =~ "#{repo.full_name} already has a secret named A"
@@ -375,7 +375,9 @@ defmodule ForemanWeb.PagesTest do
         "value" => "1"
       })
 
-    {:ok, view, _html} = live(log_in(build_conn(), member), ~p"/environments/#{env.id}")
+    {:ok, view, _html} =
+      live(log_in(build_conn(), member), ~p"/environments/#{env.id}?tab=secrets")
+
     assert has_element?(view, "#env-secrets-A-promote-user")
     refute has_element?(view, "#env-secrets-A-promote-repo")
   end
@@ -390,7 +392,7 @@ defmodule ForemanWeb.PagesTest do
         "value" => "1"
       })
 
-    {:ok, view, _html} = live(conn, ~p"/environments/#{env.id}")
+    {:ok, view, _html} = live(conn, ~p"/environments/#{env.id}?tab=secrets")
     assert has_element?(view, "#env-secrets-A")
     refute has_element?(view, "#env-secrets-A-promote")
   end

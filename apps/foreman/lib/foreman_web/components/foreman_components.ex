@@ -419,8 +419,8 @@ defmodule ForemanWeb.ForemanComponents do
       <header
         :if={@title}
         class={[
-          "flex flex-wrap items-start justify-between gap-x-4 gap-y-2 rounded-t-xl border-b border-line bg-muted/30 px-5 py-3.5",
-          @split && "xl:items-center xl:rounded-l-xl xl:rounded-tr-none xl:border-r xl:border-b-0"
+          "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-t-xl border-b border-line bg-muted/30 px-5 py-3.5",
+          @split && "xl:rounded-l-xl xl:rounded-tr-none xl:border-r xl:border-b-0"
         ]}
       >
         <%!-- Actions drop below the title when there's no room for both. --%>

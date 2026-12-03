@@ -4,6 +4,9 @@ defmodule ForemanWeb.EnvironmentLive.Show do
   state and actions, what's wrong when it's partly running, the
   restart-now-or-later choice after a secrets change, its operations
   with live logs, its own secrets, and a destroy that checks git first.
+
+  Secrets have a tab of their own (`?tab=secrets`), so a long list of
+  them doesn't push the live log down the overview.
   """
   use ForemanWeb, :live_view
 
@@ -40,8 +43,36 @@ defmodule ForemanWeb.EnvironmentLive.Show do
      |> assign(:limits_form, nil)
      |> assign(:limits_warning, nil)
      |> assign(:move_dialog, nil)
+     |> assign(:tab, :overview)
+     |> assign(:all_changes, false)
+     |> assign_secret_count()
      |> load()
      |> check_branch()}
+  end
+
+  @impl true
+  def handle_params(params, _uri, socket) do
+    tab = if params["tab"] == "secrets", do: :secrets, else: :overview
+
+    title =
+      if tab == :secrets,
+        do: "Secrets · #{socket.assigns.env.slug}",
+        else: socket.assigns.env.slug
+
+    {:noreply, assign(socket, tab: tab, page_title: title)}
+  end
+
+  # The count on the Secrets tab: the environment's own secrets.
+  defp assign_secret_count(socket) do
+    %{current_scope: scope, env: env} = socket.assigns
+
+    count =
+      case Foreman.Secrets.list_secrets(scope, "environment", env) do
+        {:ok, secrets} -> length(secrets)
+        {:error, _} -> nil
+      end
+
+    assign(socket, :secret_count, count)
   end
 
   # The page's own git status checks aren't activity anyone asked for.
@@ -262,6 +293,9 @@ defmodule ForemanWeb.EnvironmentLive.Show do
   end
 
   def handle_event("later", _params, socket), do: {:noreply, assign(socket, :later, true)}
+
+  def handle_event("toggle_changes", _params, socket),
+    do: {:noreply, update(socket, :all_changes, &(not &1))}
 
   # Only a service the box reported: the name comes from the client.
   def handle_event("service_logs", %{"service" => service}, socket) do
@@ -496,7 +530,10 @@ defmodule ForemanWeb.EnvironmentLive.Show do
     do: {:noreply, load(socket)}
 
   def handle_info({:secret_promoted, {kind, message}}, socket),
-    do: {:noreply, put_flash(socket, kind, message)}
+    do: {:noreply, socket |> put_flash(kind, message) |> assign_secret_count()}
+
+  def handle_info({event, _name}, socket) when event in [:secret_saved, :secret_deleted],
+    do: {:noreply, assign_secret_count(socket)}
 
   def handle_info(_message, socket), do: {:noreply, socket}
 
@@ -789,6 +826,26 @@ defmodule ForemanWeb.EnvironmentLive.Show do
         </:actions>
       </.header>
 
+      <.tabs id="env-tabs" label="Environment sections">
+        <.tab
+          id="env-tab-overview"
+          patch={~p"/environments/#{@env.id}"}
+          icon="hero-squares-2x2-mini"
+          active={@tab == :overview}
+        >
+          Overview
+        </.tab>
+        <.tab
+          id="env-tab-secrets"
+          patch={~p"/environments/#{@env.id}?tab=secrets"}
+          icon="hero-key-mini"
+          count={if @secret_count && @secret_count > 0, do: @secret_count}
+          active={@tab == :secrets}
+        >
+          Secrets
+        </.tab>
+      </.tabs>
+
       <.start_warning :if={@start_warning} warning={@start_warning} />
 
       <.callout :if={@env.last_vm_oom_at} kind="warning" id="vm-oom">
@@ -903,7 +960,7 @@ defmodule ForemanWeb.EnvironmentLive.Show do
       </.callout>
 
       <.callout :if={@env.pending_restart and not @later} kind="warning" id="pending-restart">
-        <p class="font-medium">Secrets changed: {Enum.join(@env.pending_changes, ", ")}</p>
+        <.changed_secrets names={@env.pending_changes} all={@all_changes} />
         <p class="mt-0.5">
           New shells already have them. Running processes keep the old values until a restart.
         </p>
@@ -941,8 +998,78 @@ defmodule ForemanWeb.EnvironmentLive.Show do
         {warning}
       </.callout>
 
-      <div class="card-grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_20rem]">
+      <div
+        :if={@tab == :overview}
+        id="env-overview"
+        class="card-grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_20rem]"
+      >
         <div class="card-grid min-w-0 grid-cols-1 content-start">
+          <.panel title="Activity" padded={false} id="activity">
+            <:actions>
+              <.button
+                :if={@in_progress}
+                id="cancel-op"
+                size="sm"
+                variant="ghost"
+                phx-click="cancel_op"
+                phx-value-id={@in_progress.id}
+                disabled={not is_nil(@in_progress.cancel_requested_at)}
+                data-confirm={"Cancel #{String.downcase(action_label(@in_progress.action))}? Foreman stops waiting on it; retry or rebuild the environment afterwards."}
+                icon="hero-x-circle-mini"
+              >
+                {if @in_progress.cancel_requested_at,
+                  do: "Cancelling…",
+                  else: "Cancel #{String.downcase(action_label(@in_progress.action))}"}
+              </.button>
+              <.button
+                size="sm"
+                variant="ghost"
+                phx-click="action"
+                phx-value-do="logs"
+                icon="hero-document-text-mini"
+              >Container logs</.button>
+            </:actions>
+            <%!-- Sized by the column it's in, not the window. Until there's
+                 room for the list beside the log, the log comes first and
+                 the list goes under it. --%>
+            <div class="@container">
+              <div class="grid @3xl:grid-cols-[14rem_minmax(0,1fr)]">
+                <ul class="order-last max-h-52 divide-y divide-line overflow-y-auto rounded-b-xl border-t border-line @3xl:order-none @3xl:max-h-[28rem] @3xl:rounded-br-none @3xl:border-t-0 @3xl:border-r">
+                  <li :for={op <- @ops}>
+                    <button
+                      type="button"
+                      phx-click="select_op"
+                      phx-value-id={op.id}
+                      aria-current={@selected_op == op.id && "true"}
+                      class={[
+                        "block w-full px-4 py-2.5 text-left transition-colors hover:bg-subtle phx-click-loading:bg-muted",
+                        @selected_op == op.id && "bg-subtle"
+                      ]}
+                    >
+                      <span class="block truncate text-sm font-medium text-ink">{action_label(
+                        op.action
+                      )}</span>
+                      <span class="mt-0.5 flex items-center justify-between gap-2">
+                        <.op_status status={op.status} />
+                        <span class="text-xs text-ink-3">
+                          <.local_time id={"op-time-#{op.id}"} at={op.inserted_at} format="relative" />
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                  <li :if={@ops == []} class="px-4 py-6 text-sm text-ink-3">Nothing yet.</li>
+                </ul>
+                <pre
+                  id={"op-log-#{@log_cursor}"}
+                  data-cursor={@log_cursor}
+                  phx-update="ignore"
+                  phx-hook="LogTail"
+                  class="log-view h-[28rem] p-4 @3xl:rounded-br-xl"
+                >{@log}<span :if={@log == ""} class="text-studio-ink-2">No output yet.</span></pre>
+              </div>
+            </div>
+          </.panel>
+
           <.panel title="Connect" id="connect">
             <div :if={EnvironmentConnection.account?(@env.remote_user)} class="space-y-4">
               <.command
@@ -1042,16 +1169,6 @@ defmodule ForemanWeb.EnvironmentLive.Show do
               Connection details appear once the environment has started.
             </p>
           </.panel>
-
-          <.live_component
-            module={ForemanWeb.SecretsComponent}
-            id="env-secrets"
-            title="Secrets for this environment"
-            description="These override owner, repo and your own secrets, for this environment only."
-            scope_name="environment"
-            subject={@env}
-            current_scope={@current_scope}
-          />
         </div>
 
         <aside class="card-grid min-w-0 grid-cols-1 content-start">
@@ -1145,63 +1262,17 @@ defmodule ForemanWeb.EnvironmentLive.Show do
         </aside>
       </div>
 
-      <.panel title="Activity" padded={false} id="activity">
-        <:actions>
-          <.button
-            :if={@in_progress}
-            id="cancel-op"
-            size="sm"
-            variant="ghost"
-            phx-click="cancel_op"
-            phx-value-id={@in_progress.id}
-            disabled={not is_nil(@in_progress.cancel_requested_at)}
-            data-confirm={"Cancel #{String.downcase(action_label(@in_progress.action))}? Foreman stops waiting on it; retry or rebuild the environment afterwards."}
-            icon="hero-x-circle-mini"
-          >
-            {if @in_progress.cancel_requested_at,
-              do: "Cancelling…",
-              else: "Cancel #{String.downcase(action_label(@in_progress.action))}"}
-          </.button>
-          <.button
-            size="sm"
-            variant="ghost"
-            phx-click="action"
-            phx-value-do="logs"
-            icon="hero-document-text-mini"
-          >Container logs</.button>
-        </:actions>
-        <div class="grid md:grid-cols-[15rem_minmax(0,1fr)]">
-          <ul class="max-h-[28rem] divide-y divide-line overflow-y-auto border-b border-line md:border-b-0 md:border-r">
-            <li :for={op <- @ops}>
-              <button
-                type="button"
-                phx-click="select_op"
-                phx-value-id={op.id}
-                class={[
-                  "block w-full px-4 py-2.5 text-left transition-colors hover:bg-subtle phx-click-loading:bg-muted",
-                  @selected_op == op.id && "bg-subtle"
-                ]}
-              >
-                <span class="block truncate text-sm font-medium text-ink">{action_label(op.action)}</span>
-                <span class="mt-0.5 flex items-center justify-between gap-2">
-                  <.op_status status={op.status} />
-                  <span class="text-xs text-ink-3">
-                    <.local_time id={"op-time-#{op.id}"} at={op.inserted_at} format="relative" />
-                  </span>
-                </span>
-              </button>
-            </li>
-            <li :if={@ops == []} class="px-4 py-6 text-sm text-ink-3">Nothing yet.</li>
-          </ul>
-          <pre
-            id={"op-log-#{@log_cursor}"}
-            data-cursor={@log_cursor}
-            phx-update="ignore"
-            phx-hook="LogTail"
-            class="log-view h-[28rem] p-4 md:rounded-br-xl"
-          >{@log}<span :if={@log == ""} class="text-studio-ink-2">No output yet.</span></pre>
-        </div>
-      </.panel>
+      <.live_component
+        :if={@tab == :secrets}
+        module={ForemanWeb.SecretsComponent}
+        id="env-secrets"
+        layout="split"
+        title="Secrets for this environment"
+        description="These override owner, repo and your own secrets, for this environment only."
+        scope_name="environment"
+        subject={@env}
+        current_scope={@current_scope}
+      />
 
       <.modal :if={@connect} id="connect-modal" show on_cancel={JS.push("close_connect")}>
         <h2 id="connect-modal-title" class="text-lg font-semibold text-ink">{@connect.title}</h2>
@@ -1385,6 +1456,37 @@ defmodule ForemanWeb.EnvironmentLive.Show do
         </.button>
       </:actions>
     </.callout>
+    """
+  end
+
+  attr :names, :list, required: true
+  attr :all, :boolean, default: false
+
+  # One change can touch dozens of secrets: a few names say what changed,
+  # and the rest are a click away.
+  defp changed_secrets(assigns) do
+    {shown, hidden} =
+      if assigns.all, do: {assigns.names, []}, else: Enum.split(assigns.names, 3)
+
+    assigns =
+      assign(assigns, shown: shown, hidden: length(hidden), long: length(assigns.names) > 3)
+
+    ~H"""
+    <p class="font-medium [overflow-wrap:anywhere]">
+      Secrets changed:
+      <span class="font-mono text-[13px] font-normal">{Enum.join(@shown, ", ")}</span>
+      <span :if={@long and @all} aria-hidden="true">·</span>
+      <button
+        :if={@long}
+        id="pending-restart-more"
+        type="button"
+        phx-click="toggle_changes"
+        aria-expanded={to_string(@all)}
+        class="font-medium underline decoration-current/40 underline-offset-2 hover:decoration-current"
+      >
+        {if @all, do: "Show fewer", else: "and #{@hidden} more"}
+      </button>
+    </p>
     """
   end
 
