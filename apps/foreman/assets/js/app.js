@@ -70,6 +70,31 @@ document.addEventListener("click", async event => {
   }
 })
 
+// Native forms keep their submitter enabled so its name/value still goes
+// to the server (for example Approve vs Deny). Guard the form's next submit.
+window.addEventListener("submit", event => {
+  const form = event.target
+  if (event.defaultPrevented || form.hasAttribute("phx-submit")) return
+  if (form.hasAttribute("data-submitting")) {
+    event.preventDefault()
+    return
+  }
+  const button = event.submitter
+  if (!button?.matches(".request-button")) return
+  form.setAttribute("data-submitting", "")
+  button.classList.add("is-submitting")
+  button.setAttribute("aria-disabled", "true")
+})
+
+window.addEventListener("pageshow", event => {
+  if (!event.persisted) return
+  document.querySelectorAll("form[data-submitting]").forEach(form => form.removeAttribute("data-submitting"))
+  document.querySelectorAll("button.is-submitting").forEach(button => {
+    button.classList.remove("is-submitting")
+    button.removeAttribute("aria-disabled")
+  })
+})
+
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,

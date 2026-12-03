@@ -86,7 +86,11 @@ defmodule ForemanWeb.SecretsComponent do
                   title={title}
                   icon="hero-arrow-up-mini"
                   phx-click={
-                    JS.push("promote", value: %{name: secret.name, to: to}, target: @myself)
+                    JS.push("promote",
+                      value: %{name: secret.name, to: to},
+                      target: @myself,
+                      loading: "##{@id}-#{secret.name}-promote-trigger"
+                    )
                     |> hide_dropdown("#{@id}-#{secret.name}-promote")
                   }
                   data-confirm={"Move #{secret.name} to #{target_name(to, @subject)}? It leaves this environment, and the value moves without being shown."}

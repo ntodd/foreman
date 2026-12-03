@@ -336,7 +336,7 @@ defmodule ForemanWeb.EnvironmentLive.New do
             type="submit"
             variant="primary"
             icon="hero-rocket-launch"
-            phx-disable-with="Creating…"
+            pending_label="Creating…"
           >
             {if @confirm, do: "Create anyway", else: "Create environment"}
           </.button>

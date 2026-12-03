@@ -58,6 +58,7 @@ defmodule ForemanWeb.EnvironmentLive.Show do
     |> assign(:move, active_move(env))
     |> assign(:loaded_state, env.observed_state)
     |> assign(:ops, ops)
+    |> assign(:lifecycle, Map.get(Environments.active_lifecycles([env.id]), env.id, []))
     # A check that's holding up a Stop has to be cancellable too.
     |> assign(:in_progress, in_progress(all_ops))
     |> assign(:online, Boxes.online?(env.box_id))
@@ -617,6 +618,11 @@ defmodule ForemanWeb.EnvironmentLive.Show do
   defp show_ports?(env, online, ports),
     do: tailscale?() and online and env.observed_state == "running" and is_list(ports)
 
+  # The menu closes immediately, so show the request on its visible trigger.
+  defp environment_menu_action(event) do
+    JS.push(event, loading: "#env-actions-trigger") |> hide_dropdown("env-actions")
+  end
+
   @impl true
   def render(assigns) do
     ~H"""
@@ -648,21 +654,24 @@ defmodule ForemanWeb.EnvironmentLive.Show do
               id="move-back"
               type="button"
               phx-click="move_back"
-              class="text-xs font-medium text-accent hover:underline"
+              class="relative request-button text-xs font-medium text-accent hover:underline"
             >
-              Move back
+              <span class="request-label">Move back</span>
             </button>
             <.badge :if={not @online} size="sm">Box offline</.badge>
           </span>
         </:subtitle>
         <:actions>
           <.state_badge state={@env.observed_state} />
+          <.queued_action_badge operations={@lifecycle} />
           <.button
             :if={
               @env.created_once and @env.observed_state in ~w(stopped suspended error missing partial)
             }
             phx-click="action"
             phx-value-do="start"
+            pending_label="Starting…"
+            disabled={action_pending?(@lifecycle, "start")}
             icon="hero-play-mini"
             variant="primary"
             size="sm"
@@ -674,6 +683,8 @@ defmodule ForemanWeb.EnvironmentLive.Show do
             phx-click="action"
             data-confirm={"Retry #{@env.slug}? #{fresh_clone_notice()}"}
             phx-value-do="retry"
+            pending_label="Retrying…"
+            disabled={action_pending?(@lifecycle, "create")}
             icon="hero-arrow-path-mini"
             variant="primary"
             size="sm"
@@ -684,6 +695,8 @@ defmodule ForemanWeb.EnvironmentLive.Show do
             :if={@env.observed_state in ~w(running partial)}
             phx-click="action"
             phx-value-do="stop"
+            pending_label="Stopping…"
+            disabled={action_pending?(@lifecycle, "stop")}
             icon="hero-stop-mini"
             size="sm"
           >
@@ -694,8 +707,9 @@ defmodule ForemanWeb.EnvironmentLive.Show do
               :if={@env.observed_state == "running"}
               title="Suspend"
               icon="hero-pause-mini"
-              phx-click={JS.push("action") |> hide_dropdown("env-actions")}
+              phx-click={environment_menu_action("action")}
               phx-value-do="suspend"
+              disabled={action_pending?(@lifecycle, "suspend")}
             >
               Saves the VM's memory to disk and stops it. Start picks up where it left off, running processes and all.
             </.dropdown_item>
@@ -703,16 +717,18 @@ defmodule ForemanWeb.EnvironmentLive.Show do
               :if={@env.observed_state in ~w(running partial)}
               title="Restart"
               icon="hero-arrow-path-mini"
-              phx-click={JS.push("action") |> hide_dropdown("env-actions")}
+              phx-click={environment_menu_action("action")}
               phx-value-do="restart_all"
+              disabled={action_pending?(@lifecycle, "restart_all")}
             >
               Stops the containers, then starts them again. Nothing is rebuilt.
             </.dropdown_item>
             <.dropdown_item
               title="Rebuild"
               icon="hero-wrench-screwdriver-mini"
-              phx-click={JS.push("action") |> hide_dropdown("env-actions")}
+              phx-click={environment_menu_action("action")}
               phx-value-do="rebuild"
+              disabled={action_pending?(@lifecycle, "rebuild")}
               data-confirm={
                 if @env.created_once,
                   do:
@@ -729,9 +745,9 @@ defmodule ForemanWeb.EnvironmentLive.Show do
             <.dropdown_item
               title="Pull and rebuild"
               icon="hero-arrow-down-tray-mini"
-              phx-click={JS.push("action") |> hide_dropdown("env-actions")}
+              phx-click={environment_menu_action("action")}
               phx-value-do="pull_rebuild"
-              disabled={not pull_supported?(@env)}
+              disabled={not pull_supported?(@env) or action_pending?(@lifecycle, "pull_rebuild")}
               data-confirm={
                 if @env.created_once,
                   do:
@@ -755,7 +771,7 @@ defmodule ForemanWeb.EnvironmentLive.Show do
               :if={is_nil(@move)}
               title="Move to…"
               icon="hero-arrows-right-left-mini"
-              phx-click={JS.push("move_dialog") |> hide_dropdown("env-actions")}
+              phx-click={environment_menu_action("move_dialog")}
             >
               Moves it to another box. Where it can, it keeps its saved memory.
             </.dropdown_item>
@@ -764,7 +780,8 @@ defmodule ForemanWeb.EnvironmentLive.Show do
               title="Destroy"
               icon="hero-trash-mini"
               variant="danger"
-              phx-click={JS.push("check_destroy") |> hide_dropdown("env-actions")}
+              phx-click={environment_menu_action("check_destroy")}
+              disabled={action_pending?(@lifecycle, "destroy")}
             >
               Deletes the containers, volumes and workspace from {@env.box.name}. Checks for unsaved work first.
             </.dropdown_item>
@@ -891,8 +908,18 @@ defmodule ForemanWeb.EnvironmentLive.Show do
           New shells already have them. Running processes keep the old values until a restart.
         </p>
         <:actions>
-          <.button size="sm" phx-click="action" phx-value-do="restart_affected">Restart affected</.button>
-          <.button size="sm" phx-click="action" phx-value-do="restart_all">Restart all</.button>
+          <.button
+            size="sm"
+            phx-click="action"
+            phx-value-do="restart_affected"
+            disabled={action_pending?(@lifecycle, "restart_affected")}
+          >Restart affected</.button>
+          <.button
+            size="sm"
+            phx-click="action"
+            phx-value-do="restart_all"
+            disabled={action_pending?(@lifecycle, "restart_all")}
+          >Restart all</.button>
           <.button size="sm" variant="ghost" phx-click="later">Later</.button>
         </:actions>
       </.callout>
@@ -901,7 +928,12 @@ defmodule ForemanWeb.EnvironmentLive.Show do
         <p class="font-medium">{feature_update_text(@feature_update, @env.box.name)}</p>
         <p class="mt-0.5">Rebuild to update it. The clone and volumes are kept.</p>
         <:actions>
-          <.button size="sm" phx-click="action" phx-value-do="rebuild">Rebuild</.button>
+          <.button
+            size="sm"
+            phx-click="action"
+            phx-value-do="rebuild"
+            disabled={action_pending?(@lifecycle, "rebuild")}
+          >Rebuild</.button>
         </:actions>
       </.callout>
 
@@ -1122,9 +1154,14 @@ defmodule ForemanWeb.EnvironmentLive.Show do
             variant="ghost"
             phx-click="cancel_op"
             phx-value-id={@in_progress.id}
+            disabled={not is_nil(@in_progress.cancel_requested_at)}
             data-confirm={"Cancel #{String.downcase(action_label(@in_progress.action))}? Foreman stops waiting on it; retry or rebuild the environment afterwards."}
             icon="hero-x-circle-mini"
-          >Cancel {String.downcase(action_label(@in_progress.action))}</.button>
+          >
+            {if @in_progress.cancel_requested_at,
+              do: "Cancelling…",
+              else: "Cancel #{String.downcase(action_label(@in_progress.action))}"}
+          </.button>
           <.button
             size="sm"
             variant="ghost"
@@ -1141,7 +1178,7 @@ defmodule ForemanWeb.EnvironmentLive.Show do
                 phx-click="select_op"
                 phx-value-id={op.id}
                 class={[
-                  "block w-full px-4 py-2.5 text-left transition-colors hover:bg-subtle",
+                  "block w-full px-4 py-2.5 text-left transition-colors hover:bg-subtle phx-click-loading:bg-muted",
                   @selected_op == op.id && "bg-subtle"
                 ]}
               >
