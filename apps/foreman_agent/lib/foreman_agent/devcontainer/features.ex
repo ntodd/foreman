@@ -54,6 +54,10 @@ defmodule ForemanAgent.Devcontainer.Features do
     * `:local_roots` - folders in the workspace, besides `.devcontainer`, that
       a local feature may be in
     * `:lockfile` - a decoded `devcontainer-lock.json`, to pin what's pulled
+    * `:pins` - the versions a prebuild got (`pins/1`), used for the
+      config's features from a registry, and what they depend on, when
+      the lock file doesn't pin them. A version the registry no longer has
+      is an error, like a lock file's
     * `:github_token` - sent to GitHub for a feature at a URL there
     * `:deadline` - when to give up, in monotonic milliseconds
     * `:log` - `fn text -> any end`
@@ -69,6 +73,7 @@ defmodule ForemanAgent.Devcontainer.Features do
           opts: opts,
           log: opts[:log] || fn _ -> :ok end,
           lockfile: opts[:lockfile] || %{},
+          pins: opts[:pins] || %{},
           dst: dst
         }
 
@@ -139,8 +144,25 @@ defmodule ForemanAgent.Devcontainer.Features do
     # features. Shared dependencies keep their repository provenance.
     repo_graph = walk(repo, [], state)
     done = Enum.reverse(Enum.map(repo_graph, &put_in(&1.set.repo_feature?, true)))
-    {:ok, walk(extra, done, state)}
+    # A prebuild only had the repo's features, so a person's own resolve
+    # as usual. One the repo's features already have keeps the repo's
+    # version, so it's still the same feature and installed once.
+    in_repo = MapSet.new(repo_graph, &pin_key(&1.user_feature_id))
+    pins = Map.filter(state.pins, fn {key, _} -> MapSet.member?(in_repo, key) end)
+    {:ok, walk(extra, done, %{state | pins: pins})}
   end
+
+  # How a prebuild's pin is looked up: by the registry, repository and tag
+  # a ref comes to, so the same tag is pinned however it's written (its
+  # case, an old short name, `latest` left out).
+  defp pin_key(id) do
+    case Ref.parse(modern_id(id)) do
+      {:ok, ref} -> ref_key(ref)
+      :error -> String.downcase(id)
+    end
+  end
+
+  defp ref_key(%Ref{} = ref), do: "#{ref.registry}/#{ref.path}:#{ref.version}"
 
   defp new_node(id, options) do
     %{
@@ -221,9 +243,10 @@ defmodule ForemanAgent.Devcontainer.Features do
   end
 
   # A feature another only wants to come after. It's never installed for
-  # that, so one that can't be found just can't be waited for.
+  # that, so one that can't be found just can't be waited for. Found as
+  # it is now, not as a prebuild had it: it only decides the order.
   defp soft_dependency(id, state) do
-    resolve(new_node(id, %{}), state)
+    resolve(new_node(id, %{}), %{state | pins: %{}})
   catch
     {:feature_error, _message} ->
       case Ref.parse(modern_id(id)) do
@@ -243,7 +266,9 @@ defmodule ForemanAgent.Devcontainer.Features do
 
   defp prioritize(worklist, overrides, state) when is_list(overrides) do
     overrides =
-      for id <- overrides, is_binary(id), do: %{new_node(id, %{}) | set: identify(id, %{}, state)}
+      for id <- overrides,
+          is_binary(id),
+          do: %{new_node(id, %{}) | set: identify(id, %{}, %{state | pins: %{}})}
 
     {:ok, Order.prioritize(worklist, overrides)}
   end
@@ -352,8 +377,7 @@ defmodule ForemanAgent.Devcontainer.Features do
 
   defp oci(id, original, options, state) do
     with {:ok, ref} <- Ref.parse(id),
-         pinned = get_in(state.lockfile, ["features", id, "integrity"]),
-         {:ok, %{manifest: manifest, digest: digest}} <- manifest(state, ref, pinned) do
+         {:ok, %{manifest: manifest, digest: digest}} <- pinned_manifest(state, ref, id) do
       new_set(
         %{
           type: :oci,
@@ -376,6 +400,22 @@ defmodule ForemanAgent.Devcontainer.Features do
         )
     end
   end
+
+  # A lock file's pin, or a prebuild's, is the version that's pulled, or
+  # it's an error. A prebuild's pin is only a digest, fetched from the
+  # feature's own repository, so it can only pick one of that feature's
+  # versions, and it never replaces a digest the config names. When one
+  # can't be had, the caller finds every feature again without the pins
+  # (`ForemanAgent.Devcontainer`), rather than mixing versions here.
+  defp pinned_manifest(state, ref, id) do
+    case get_in(state.lockfile, ["features", id, "integrity"]) do
+      nil -> manifest(state, ref, prebuild_pin(state, ref))
+      pinned -> manifest(state, ref, pinned)
+    end
+  end
+
+  defp prebuild_pin(state, %Ref{digest: nil} = ref), do: Map.get(state.pins, ref_key(ref))
+  defp prebuild_pin(_state, _ref), do: nil
 
   # One feature is looked up several times over (as a dependency, then for
   # itself); the registry is asked once.
@@ -845,6 +885,52 @@ defmodule ForemanAgent.Devcontainer.Features do
           end)
 
         "{\n  \"features\": {\n" <> body <> "\n  }\n}\n"
+    end
+  end
+
+  @doc """
+  The pins in a lock file a prebuild saved (`lockfile/1`, decoded), for
+  `prepare/4`'s `:pins`: the digest of each feature from a registry, by
+  the id it's looked up by. Only `integrity` is taken from each entry.
+  Features from a URL or the repo, and ones the config names by digest,
+  aren't pinned. The file comes from the prebuild's disk, so anything
+  that isn't what `lockfile/1` writes is an error.
+  """
+  @spec pins(term()) :: {:ok, %{String.t() => String.t()}} | :error
+  def pins(%{"features" => features}) when is_map(features) do
+    Enum.reduce_while(features, {:ok, %{}}, fn
+      {id, %{"integrity" => digest}}, {:ok, pins} when is_binary(id) and is_binary(digest) ->
+        case {Regex.match?(~r/\Asha256:[0-9a-f]{64}\z/, digest), pinnable(id)} do
+          {true, :pin} -> {:cont, {:ok, Map.put(pins, pin_key(id), digest)}}
+          {true, :skip} -> {:cont, {:ok, pins}}
+          _ -> {:halt, :error}
+        end
+
+      _entry, _pins ->
+        {:halt, :error}
+    end)
+  end
+
+  def pins(_saved), do: :error
+
+  # A feature from a registry is pinned; one from a URL or the repo, or
+  # one the config names by digest, is left as it is; anything else isn't
+  # what lockfile/1 writes.
+  defp pinnable(id) do
+    ref = id |> modern_id() |> String.downcase()
+
+    {named, digest} =
+      case String.split(ref, "@", parts: 2) do
+        [named, digest] -> {named, digest}
+        [named] -> {named, nil}
+      end
+
+    cond do
+      String.starts_with?(id, ["https://", "./", "../"]) -> :skip
+      not ForemanProtocol.Feature.valid_ref?(named) -> :error
+      is_nil(digest) -> :pin
+      digest =~ ~r/\Asha256:[0-9a-f]{64}\z/ -> :skip
+      true -> :error
     end
   end
 
