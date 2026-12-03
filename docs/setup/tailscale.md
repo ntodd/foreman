@@ -235,6 +235,11 @@ grants only add access, so one like that lets everyone back in.
   different tailnet. `tailscale switch --list` shows which one;
   `sudo tailscale login` adds the right one. Then update `PHX_HOST` and
   recreate the container.
+- **A box shows as offline but is running,** and `journalctl -u
+  foreman-agent` on it repeats `nxdomain`: something on the box, usually
+  its DHCP client, replaced Tailscale's `/etc/resolv.conf`, so the agent
+  can't look up the control plane. See [Keep Tailscale's DNS on the
+  box](personal.md#keep-tailscales-dns-on-the-box).
 - **DNS over HTTPS in the browser** (Firefox's is on in some regions)
   bypasses MagicDNS. Turn it off, or add `ts.net` as an exception.
 - From the host, `curl -sS -o /dev/null -w '%{http_code}\n'
