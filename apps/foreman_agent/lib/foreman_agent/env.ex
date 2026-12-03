@@ -116,12 +116,15 @@ defmodule ForemanAgent.Env do
          :ok <- ensure_dirs(paths),
          {:ok, _} <- write_secrets(paths, p.files),
          :ok <- if(adopted?, do: refresh_clone(paths, p, ctx), else: ensure_clone(paths, p, ctx)),
-         :ok <- if(Map.get(p, :prebuild) == true, do: record_commit(paths, p, ctx), else: :ok),
+         commit = if(Map.get(p, :prebuild) == true, do: record_commit(paths, p, ctx)),
          :ok <- if(pull?, do: pull(p, ctx), else: :ok),
          {:ok, prepared} <- prepare(paths, spec, p.compose_env, ctx),
          {:ok, result} <- pinned_up(paths, spec, prepared, p, ctx, opts) do
       save_spec(paths, spec, prepared, result)
       if Map.get(p, :prebuild) == true, do: keep_base_images(paths, prepared, p, ctx)
+      # A prebuild says what it was built from, so the control plane can
+      # tell when the branch has moved on since.
+      result = if commit, do: Map.put(result, "commit", commit), else: result
       {:ok, result |> put_node_id(spec, ctx) |> put_connect_hooks(ctx)}
     end
   end
@@ -268,7 +271,8 @@ defmodule ForemanAgent.Env do
 
   # When a prebuild is built, the commit its clone starts at, before any of
   # the repo's code has run, for the environments made from it
-  # (refresh_clone/3). Best effort: without it, they write every file.
+  # (refresh_clone/3); the build's result reports it too. Best effort:
+  # without it, they write every file. Returns the commit, or nil.
   defp record_commit(paths, p, ctx) do
     helper = Path.join(paths.meta, "git-credential")
 
@@ -277,11 +281,11 @@ defmodule ForemanAgent.Env do
          sha = String.trim(out),
          true <- sha =~ @commit,
          :ok <- SafeFS.write_atomic(prebuild_commit_path(paths), sha <> "\n", 0o600) do
-      :ok
+      sha
     else
       other ->
         ctx.log.("info", "Couldn't record the clone's commit: #{inspect_short(other)}\n")
-        :ok
+        nil
     end
   end
 

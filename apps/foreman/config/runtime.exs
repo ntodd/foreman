@@ -28,6 +28,21 @@ flag = fn name, default ->
   end
 end
 
+# A whole number. Unset or empty takes the default; anything else stops
+# the boot.
+whole_number = fn name, default ->
+  case name |> System.get_env("") |> String.trim() do
+    "" ->
+      default
+
+    value ->
+      case Integer.parse(value) do
+        {number, ""} when number >= 0 -> number
+        _ -> raise "#{name} must be a whole number, got #{inspect(value)}"
+      end
+  end
+end
+
 if System.get_env("PHX_SERVER") do
   config :foreman, ForemanWeb.Endpoint, server: true
 end
@@ -89,6 +104,18 @@ if config_env() != :test do
       "Foreman admits allowlisted users as members. Set FOREMAN_ADMINS to name an administrator."
     )
   end
+
+  # Prebuilds don't start on a box with less free disk than this, and are
+  # built again every night from this hour (UTC).
+  rebuild_hour = whole_number.("FOREMAN_PREBUILD_REBUILD_HOUR", 8)
+
+  if rebuild_hour > 23 do
+    raise "FOREMAN_PREBUILD_REBUILD_HOUR must be an hour from 0 to 23, got #{rebuild_hour}"
+  end
+
+  config :foreman,
+    prebuild_min_free_disk_gb: whole_number.("FOREMAN_PREBUILD_MIN_FREE_DISK_GB", 64),
+    prebuild_rebuild_hour: rebuild_hour
 
   config :foreman,
     slug_style: if(System.get_env("FOREMAN_SLUG_STYLE") == "team", do: :team, else: :personal),
