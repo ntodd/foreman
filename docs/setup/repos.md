@@ -170,6 +170,36 @@ What runs where:
 - Everyone whose GitHub token reads the repo and its extra repos gets
   what's on the disk; anyone else's environment builds from nothing.
   Don't have a hook write anything there you wouldn't commit.
+- A box needs 64 GB of free disk to start a prebuild
+  (`FOREMAN_PREBUILD_MIN_FREE_DISK_GB` changes it). A build on a box with
+  less says how much it has.
+
+### Automatic rebuilds
+
+Once a repo has a ready prebuild on a box, Foreman builds it again there
+on its own, so new environments don't start from an old one:
+
+- When the default branch changes something the build depends on. A few
+  minutes after each repo sync (every 15 minutes), Foreman asks GitHub
+  what changed since the prebuild's commit. The devcontainer config and
+  everything in its folder count, and so do dependency lock files
+  (`mix.lock`, `package-lock.json`, `yarn.lock`, `Gemfile.lock`, `go.sum`
+  and the like), tool version files and Dockerfiles anywhere in the
+  repo. Changes to source files alone don't: an environment fetches and
+  compiles those itself. When GitHub can't say what changed (the compare
+  fails or lists 300 files, or the box's agent is older and didn't
+  report the prebuild's commit), it builds again, but no more than every
+  6 hours. A branch rewritten since the prebuild builds again too.
+- Every night, from 08:00 UTC (`FOREMAN_PREBUILD_REBUILD_HOUR`), to pick
+  up feature tags and base images that moved without a commit. Without
+  the GitHub App, this is the only automatic rebuild.
+
+Only one automatic build runs on a box at a time, and none starts on a
+box that's offline, cordoned, low on disk or hasn't reported its free
+disk yet. While one runs, a build by hand on that box has to wait for
+it. The current prebuild stays in use until the new one is ready,
+then it's deleted. After an automatic build fails, the repo waits for the
+next night on that box; building one by hand works as before.
 
 ### Repo and owner secrets in prebuilds
 

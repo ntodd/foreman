@@ -18,6 +18,8 @@ defmodule Foreman.Prebuilds.Prebuild do
     field :error, :string
     field :size_mb, :integer
     field :op_id, :binary_id
+    # What the box cloned; nil from boxes before it said.
+    field :commit_sha, :string
     field :built_at, :utc_datetime_usec
     timestamps()
   end

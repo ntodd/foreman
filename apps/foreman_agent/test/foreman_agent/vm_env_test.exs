@@ -1393,6 +1393,27 @@ defmodule ForemanAgent.VMEnvTest do
       File.write!(VM.Prebuild.disk(config, @prebuild), content)
     end
 
+    test "a build reports the commit the guest cloned, when it says one", _ctx do
+      commit = String.duplicate("c", 40)
+
+      for {said, reported} <- [{commit, commit}, {"not a commit", nil}, {nil, nil}] do
+        FakeMachine.configure(
+          test: self(),
+          handler: fn
+            %{type: "env.create"}, _log ->
+              {:ok, %{"commit" => said, "feature_version" => "1.2.0"}}
+
+            _cmd, _log ->
+              {:ok, %{}}
+          end
+        )
+
+        assert {:ok, result} = handle(prebuild_command())
+        assert result["commit"] == reported
+        assert result["feature_version"] == "1.2.0"
+      end
+    end
+
     test "one is built in a VM of its own, and only its data disk is kept", ctx do
       assert {:ok, %{"prebuild_id" => @prebuild, "size_mb" => size}} = handle(prebuild_command())
       assert is_integer(size)

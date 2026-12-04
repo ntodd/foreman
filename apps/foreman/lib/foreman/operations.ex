@@ -267,7 +267,7 @@ defmodule Foreman.Operations do
   @result_fields ~w(branch changed_files unpushed_commits clean has_stash head base ahead
                     container_id resumed suspended vm_size remote_user remote_workspace_folder services
                     devcontainer_service warnings host_requirements feature_version tailscale_node_id
-                    connect pull_failed size_mb rebooted restart version)
+                    connect pull_failed size_mb commit rebooted restart version)
 
   defp checked_result(status, result, error) do
     cond do
