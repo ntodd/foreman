@@ -20,6 +20,7 @@ defmodule ForemanAgent.Env do
   """
 
   alias ForemanAgent.Config
+  alias ForemanAgent.Devcontainer.Features
   alias ForemanAgent.Env.{Affected, Overlay}
   alias ForemanAgent.Runner.Logged
   alias ForemanAgent.SafeFS
@@ -104,6 +105,13 @@ defmodule ForemanAgent.Env do
     # A clone this rebuild makes is already up to date.
     pull? = Map.get(p, :pull) == true and File.exists?(spec_path(paths))
 
+    # A prebuild saves the feature versions it got, and the create that
+    # takes it over installs the same ones, so its build uses the cache.
+    opts =
+      opts
+      |> Keyword.put(:pins, if(adopted?, do: take_prebuild_pins(paths, ctx)))
+      |> Keyword.put(:save_pins, if(Map.get(p, :prebuild) == true, do: prebuild_pins_path(paths)))
+
     with :ok <- check_clone_url(p.clone_url, ctx.config),
          :ok <- ensure_dirs(paths),
          {:ok, _} <- write_secrets(paths, p.files),
@@ -111,7 +119,7 @@ defmodule ForemanAgent.Env do
          :ok <- if(Map.get(p, :prebuild) == true, do: record_commit(paths, p, ctx), else: :ok),
          :ok <- if(pull?, do: pull(p, ctx), else: :ok),
          {:ok, prepared} <- prepare(paths, spec, p.compose_env, ctx),
-         {:ok, result} <- devcontainer_up(paths, spec, prepared, p, ctx, opts) do
+         {:ok, result} <- pinned_up(paths, spec, prepared, p, ctx, opts) do
       save_spec(paths, spec, prepared, result)
       if Map.get(p, :prebuild) == true, do: keep_base_images(paths, prepared, p, ctx)
       {:ok, result |> put_node_id(spec, ctx) |> put_connect_hooks(ctx)}
@@ -294,6 +302,61 @@ defmodule ForemanAgent.Env do
   end
 
   defp prebuild_commit_path(paths), do: Path.join(paths.meta, "prebuild-commit")
+
+  # The feature versions the prebuild got, for this create only: read once
+  # and removed. The file comes from the prebuild's disk, so it gets the
+  # checks a repo's lock file gets and more (Features.pins/1); one that
+  # doesn't pass is ignored, and features resolve as usual.
+  defp take_prebuild_pins(paths, ctx) do
+    path = prebuild_pins_path(paths)
+    read = SafeFS.read(paths.meta, Path.basename(path), max_bytes: @max_config_bytes)
+    _ = File.rm(path)
+
+    with {:ok, content} <- read,
+         {:ok, saved} <- JSON.decode(content),
+         {:ok, pins} <- Features.pins(saved) do
+      pins
+    else
+      {:error, :enoent} ->
+        nil
+
+      _ ->
+        ctx.log.("info", "Couldn't use the prebuild's feature versions; resolving them again\n")
+        nil
+    end
+  end
+
+  defp prebuild_pins_path(paths), do: Path.join(paths.meta, "prebuild-features.json")
+
+  # The prebuild's feature versions are only a head start: a devcontainer
+  # that doesn't come up with them (a pinned feature that doesn't install
+  # on the repo's new base image, say) is tried once more with the
+  # features as they are now.
+  defp pinned_up(paths, spec, prepared, p, ctx, opts) do
+    pins = opts[:pins]
+
+    case devcontainer_up(paths, spec, prepared, p, ctx, opts) do
+      {:error, message} when is_map(pins) ->
+        ctx.log.(
+          "info",
+          "The devcontainer didn't come up with the prebuild's feature versions (#{message}); trying the features as they are now\n"
+        )
+
+        # Without the container the first try made, which could have the
+        # old features and lifecycle commands marked as run.
+        devcontainer_up(
+          paths,
+          spec,
+          prepared,
+          p,
+          ctx,
+          Keyword.merge(opts, pins: nil, rebuild: true)
+        )
+
+      result ->
+        result
+    end
+  end
 
   # A git directory of the environment's own, which the fetch then fills
   # from the remote: nothing the prebuild's code could have left in the
@@ -1143,6 +1206,8 @@ defmodule ForemanAgent.Env do
         remove_existing: opts[:rebuild] == true,
         skip_post_create: opts[:skip_post_create] == true,
         lockfile: lockfile?(paths.clone, spec.config_path),
+        pins: opts[:pins],
+        save_pins: opts[:save_pins],
         dotfiles: Map.get(spec, :dotfiles),
         env: env,
         state_dir: Path.join(paths.meta, "devcontainer"),

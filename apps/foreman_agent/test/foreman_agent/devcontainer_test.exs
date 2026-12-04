@@ -4,6 +4,7 @@ defmodule ForemanAgent.DevcontainerTest do
   import Mox
 
   alias ForemanAgent.{Devcontainer, DockerMock, RunnerMock}
+  alias ForemanAgent.Devcontainer.Features
   alias ForemanAgent.Test.FakeRegistry
 
   @moduletag :tmp_dir
@@ -659,6 +660,124 @@ defmodule ForemanAgent.DevcontainerTest do
 
       assert File.read!(Path.join(params.workspace, ".devcontainer/devcontainer-lock.json")) ==
                "{\n  \"features\": {}\n}\n"
+    end
+  end
+
+  describe "up/2 and a prebuild's feature versions" do
+    # A feature whose tag 1 was at 1.0.0 when the prebuild was built, and
+    # has moved to 1.1.0 since.
+    setup %{params: params, tmp_dir: tmp} do
+      registry = FakeRegistry.start()
+
+      built =
+        FakeRegistry.put_feature(registry, "org/features/hello", "1", %{
+          "id" => "hello",
+          "version" => "1.0.0"
+        })
+
+      FakeRegistry.put_feature(registry, "org/features/hello", "1", %{
+        "id" => "hello",
+        "version" => "1.1.0"
+      })
+
+      id = "#{registry.host}/org/features/hello:1"
+      params = put_in(params, [:config, "features", id], %{})
+
+      %{
+        registry: registry,
+        params: params,
+        id: id,
+        built: built,
+        saved: Path.join(tmp, "meta/prebuild-features.json")
+      }
+    end
+
+    test "saves the versions it got, outside the repo, when asked", ctx do
+      %{params: params, ctx: ctx, id: id, built: built, saved: saved} = ctx
+      assert {:ok, _} = Devcontainer.up(Map.put(params, :save_pins, saved), ctx)
+
+      assert {:ok, pins} = saved |> File.read!() |> JSON.decode!() |> Features.pins()
+      assert %{^id => digest} = pins
+      refute digest == built
+      refute File.exists?(Path.join(params.workspace, ".devcontainer/devcontainer-lock.json"))
+    end
+
+    test "installs the versions a prebuild got when the repo has no lock file", ctx do
+      %{params: params, ctx: ctx, id: id, built: built, saved: saved} = ctx
+
+      assert {:ok, _} =
+               Devcontainer.up(
+                 params |> Map.put(:pins, %{id => built}) |> Map.put(:save_pins, saved),
+                 ctx
+               )
+
+      assert {:ok, %{^id => ^built}} = saved |> File.read!() |> JSON.decode!() |> Features.pins()
+    end
+
+    test "a prebuild's version that can't be installed is found again as it is now", ctx do
+      %{registry: registry, params: params, ctx: ctx, id: id, saved: saved} = ctx
+
+      # A version whose manifest is there but whose files aren't what it says.
+      broken =
+        FakeRegistry.put_feature(
+          registry,
+          "org/features/hello",
+          "broken",
+          %{"id" => "hello", "version" => "0.9.0"},
+          %{},
+          layer: "not the layer"
+        )
+
+      assert {:ok, _} =
+               Devcontainer.up(
+                 params |> Map.put(:pins, %{id => broken}) |> Map.put(:save_pins, saved),
+                 ctx
+               )
+
+      assert {:ok, %{^id => digest}} = saved |> File.read!() |> JSON.decode!() |> Features.pins()
+      refute digest == broken
+      assert Enum.any?(log(), &(&1 =~ "Couldn't get the prebuild's feature versions"))
+    end
+
+    test "a prebuild's version whose manifest Foreman can't read is found again", ctx do
+      %{registry: registry, params: params, ctx: ctx, id: id, saved: saved} = ctx
+
+      odd =
+        JSON.encode!(%{
+          "schemaVersion" => 2,
+          "config" => %{"mediaType" => "application/vnd.devcontainers", "size" => 0},
+          "layers" => [],
+          "annotations" => "not an object"
+        })
+
+      digest = FakeRegistry.digest(odd)
+
+      Agent.update(registry.state, fn state ->
+        put_in(state, [:manifests, {"org/features/hello", digest}], odd)
+      end)
+
+      assert {:ok, _} =
+               Devcontainer.up(
+                 params |> Map.put(:pins, %{id => digest}) |> Map.put(:save_pins, saved),
+                 ctx
+               )
+
+      assert {:ok, %{^id => found}} = saved |> File.read!() |> JSON.decode!() |> Features.pins()
+      refute found == digest
+    end
+
+    test "a lock file the repo commits wins over the prebuild's versions", ctx do
+      %{params: params, ctx: ctx, id: id, built: built} = ctx
+      lockfile = Path.join(params.workspace, ".devcontainer/devcontainer-lock.json")
+      File.write!(lockfile, "\n")
+
+      assert {:ok, _} =
+               Devcontainer.up(%{Map.put(params, :pins, %{id => built}) | lockfile: true}, ctx)
+
+      assert {:ok, %{^id => digest}} =
+               lockfile |> File.read!() |> JSON.decode!() |> Features.pins()
+
+      refute digest == built
     end
   end
 

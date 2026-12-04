@@ -35,6 +35,8 @@ defmodule ForemanAgent.Devcontainer do
           optional(:scratch_dir) => Path.t(),
           optional(:local_feature_roots) => [Path.t()],
           optional(:control) => (-> Control.t()),
+          optional(:pins) => %{String.t() => String.t()} | nil,
+          optional(:save_pins) => Path.t() | nil,
           workspace: Path.t(),
           config_path: Path.t(),
           config: map(),
@@ -84,6 +86,10 @@ defmodule ForemanAgent.Devcontainer do
     * `:id_labels` - `name=value` labels that mark the devcontainer's container
     * `:remove_existing` - whether to replace a container that exists
     * `:lockfile` - whether to keep `devcontainer-lock.json` next to the config
+    * `:pins` - the feature versions a prebuild got (`Features.pins/1`), to
+      install when the repo has no lock file
+    * `:save_pins` - where to save the feature versions this gets, in the
+      format of a lock file, for a prebuild
     * `:dotfiles` - `%{repository:, install_command:, target_path:}` or nil
     * `:skip_post_create` - bring the container up without running its
       lifecycle commands or dotfiles in it (`Lifecycle.run/2`), like the
@@ -885,9 +891,14 @@ defmodule ForemanAgent.Devcontainer do
     lockfile_path =
       lockfile_path(Path.relative_to(params.config_path, Path.expand(params.workspace)))
 
+    # A prebuild's versions only count when the repo has no lock file.
+    pins = if params.lockfile, do: nil, else: params[:pins]
+
     with {:ok, lockfile} <- current_lockfile(params, lockfile_path),
-         {:ok, sets} <- prepare_features(state, dst, lockfile),
+         {:ok, sets} <- pinned_features(state, dst, lockfile, pins),
          :ok <- keep_lockfile(state, lockfile_path, sets, lockfile) do
+      save_pins(state, sets)
+
       case Control.advisories(control(state), sets) do
         [] -> :ok
         found -> state.ctx.log.("info", Control.describe(found))
@@ -897,10 +908,35 @@ defmodule ForemanAgent.Devcontainer do
     end
   end
 
+  # The prebuild's versions are only a head start: when getting them fails
+  # for any reason but running out of time, the features are found again
+  # as they are now.
+  defp pinned_features(state, dst, lockfile, pins) when map_size(pins) > 0 do
+    case prepare_features(state, dst, lockfile, pins) do
+      {:error, message} ->
+        if past_deadline?(state) do
+          {:error, message}
+        else
+          state.ctx.log.(
+            "info",
+            "Couldn't get the prebuild's feature versions (#{message}); finding them again\n"
+          )
+
+          prepare_features(state, dst, lockfile, nil)
+        end
+
+      found ->
+        found
+    end
+  end
+
+  defp pinned_features(state, dst, lockfile, _pins),
+    do: prepare_features(state, dst, lockfile, nil)
+
   # Getting features is downloads and unpacking, with no command of its
   # own to time out. It runs in a task that's stopped at the deadline,
   # whatever it's in the middle of.
-  defp prepare_features(state, dst, lockfile) do
+  defp prepare_features(state, dst, lockfile, pins) do
     params = state.params
     log = &state.ctx.log.("info", &1 <> "\n")
     auths = auths(state)
@@ -914,12 +950,19 @@ defmodule ForemanAgent.Devcontainer do
           registry: Registry.new(auths: auths, log: log, deadline: state.deadline),
           local_roots: params[:local_feature_roots],
           lockfile: lockfile,
+          pins: pins,
           github_token: Registry.github_token(state.env),
           deadline: state.deadline,
           log: log
         ]
 
-        Features.prepare(state.config, params.additional_features, dst, opts)
+        # A registry's answer it can't make sense of is an error, not a
+        # crash of the whole operation (the task is linked to it).
+        try do
+          Features.prepare(state.config, params.additional_features, dst, opts)
+        rescue
+          e -> {:error, "couldn't read a feature: #{Exception.message(e)}"}
+        end
       end)
 
     left = max(state.deadline - System.monotonic_time(:millisecond), 0)
@@ -955,6 +998,21 @@ defmodule ForemanAgent.Devcontainer do
   end
 
   defp keep_lockfile(_state, _path, _sets, _current), do: :ok
+
+  # For a prebuild: the versions it got, so environments made from it can
+  # install the same ones (`:pins`). Not in the repo, where it would be an
+  # untracked file. Best effort: without it, they resolve as usual.
+  defp save_pins(%{params: %{save_pins: path}} = state, sets) when is_binary(path) do
+    case SafeFS.write_atomic(path, Features.lockfile(sets), 0o600) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        state.ctx.log.("info", "Couldn't save the feature versions: #{inspect(reason)}\n")
+    end
+  end
+
+  defp save_pins(_state, _sets), do: :ok
 
   @doc """
   Where a devcontainer.json's lock file is: next to it, hidden when the
