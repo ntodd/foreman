@@ -254,8 +254,18 @@ state before Docker starts (some containers restart on their own), and
 keeps its images and build cache. The guest agent then takes over the
 prebuild's clone: it resets the clone's git settings and hooks to a fresh
 clone's, fetches the branch with the environment's own token and checks
-it out (cloning afresh if that fails), and runs `devcontainer up` as
-usual, which makes the environment's containers from the cache. The
+it out (cloning afresh if that fails). The checkout only writes the
+files that differ from the branch: the prebuild records the commit it
+cloned, and the guest agent builds git's index from that commit and
+refreshes it against the files on disk first. Files the branch didn't
+change keep their timestamps, so build tools that compare timestamps
+(Mix, for one) don't redo the prebuild's work, and files the branch
+deleted since are removed. A `.gitattributes` that changed since has
+every file written (and deleted files still removed). When the rest is
+in doubt (no recorded commit, a branch rewritten since, submodules, or a
+git step that fails), the index stays empty and every file is written,
+as before. Then it runs `devcontainer up` as usual, which makes
+the environment's containers from the cache. The
 guest agent's home is on tmpfs, so nothing the prebuild left runs as it. Building another replaces the
 ready one; `box.prebuild.delete` frees a box's copy, and `box.gc` names
 every prebuild the control plane knows on the box so it deletes the
