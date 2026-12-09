@@ -262,9 +262,7 @@ defmodule ForemanAgent.VM.Image do
             {:ok, digest}
 
           _ ->
-            digest = file_sha256(path)
-            :persistent_term.put({__MODULE__, :digest, path}, {key, digest})
-            {:ok, digest}
+            hash_and_keep(path, key)
         end
 
       {:ok, %File.Stat{}} ->
@@ -273,6 +271,14 @@ defmodule ForemanAgent.VM.Image do
       {:error, reason} ->
         {:error, reason}
     end
+  end
+
+  defp hash_and_keep(path, key) do
+    digest = file_sha256(path)
+    :persistent_term.put({__MODULE__, :digest, path}, {key, digest})
+    {:ok, digest}
+  rescue
+    e in File.Error -> {:error, e.reason}
   end
 
   # The time every file on an agent disk has, and the filesystem's own.
@@ -302,9 +308,11 @@ defmodule ForemanAgent.VM.Image do
 
   defp make_agent_disk(config, runner, release_dir, version, path, log) do
     File.mkdir_p!(config.agent_disks)
-    # Dot-names, which box.gc leaves alone while they're being made.
+    # Dot-names, which box.gc leaves alone while they're being made, as
+    # long as their own times are recent: the copy's times are set inside.
     tmp = Path.join(Path.dirname(path), "." <> Path.basename(path) <> ".tmp")
     stage = Path.join(Path.dirname(path), "." <> Path.basename(path) <> ".src")
+    copy = Path.join(stage, "release")
     _ = File.rm(tmp)
     _ = File.rm_rf(stage)
     size_mb = div(tree_size(release_dir) * 13, 10 * 1_048_576) + 64
@@ -314,7 +322,7 @@ defmodule ForemanAgent.VM.Image do
 
     args =
       ["-q", "-F", "-L", "fm-agent", "-U", id, "-E", "hash_seed=#{id},root_owner=0:0"] ++
-        ["-d", stage, tmp, "#{size_mb}M"]
+        ["-d", copy, tmp, "#{size_mb}M"]
 
     # e2fsprogs 1.47.1 and later set every time to SOURCE_DATE_EPOCH;
     # older ones copy the files' times, which the copy has fixed, and take
@@ -322,12 +330,13 @@ defmodule ForemanAgent.VM.Image do
     env = %{"SOURCE_DATE_EPOCH" => epoch, "E2FSPROGS_FAKE_TIME" => epoch}
 
     try do
-      with :ok <- run(runner, "cp", ["-a", release_dir, stage], 120_000),
+      with :ok <- File.mkdir_p(stage),
+           :ok <- run(runner, "cp", ["-a", release_dir, copy], 120_000),
            :ok <-
              run(
                runner,
                "find",
-               [stage, "-exec", "touch", "-h", "-d", "@" <> epoch, "{}", "+"],
+               [copy, "-exec", "touch", "-h", "-d", "@" <> epoch, "{}", "+"],
                120_000
              ),
            :ok <- run(runner, "mkfs.ext4", args, 120_000, env: env) do

@@ -288,6 +288,32 @@ defmodule Foreman.MoveGroupsTest do
       assert Repo.reload!(env).observed_agent_disk == nil
     end
 
+    # A report that leaves the VM out (its box timed out asking it), or
+    # couldn't see into it, says nothing about the disk it booted with.
+    test "is kept when the box's report leaves the VM out", ctx do
+      env =
+        environment_fixture(
+          user: ctx.user,
+          box: ctx.box,
+          observed_agent_disk: String.duplicate("d", 64)
+        )
+
+      inventory(ctx.box, [])
+      assert Repo.reload!(env).observed_agent_disk == String.duplicate("d", 64)
+    end
+
+    test "is kept when the box couldn't see into the VM", ctx do
+      env =
+        environment_fixture(
+          user: ctx.user,
+          box: ctx.box,
+          observed_agent_disk: String.duplicate("d", 64)
+        )
+
+      inventory(ctx.box, [booted(env, nil, "partial")])
+      assert Repo.reload!(env).observed_agent_disk == String.duplicate("d", 64)
+    end
+
     test "is forgotten by a box too old to say", ctx do
       old = box(@move, owner_user_id: ctx.user.id, protocol_version: 13)
 

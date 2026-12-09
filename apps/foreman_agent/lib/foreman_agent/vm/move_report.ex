@@ -16,8 +16,9 @@ defmodule ForemanAgent.VM.MoveReport do
   match too. The control plane groups boxes that agree.
 
   So does the agent disk (protocol 14), byte for byte: a moving VM keeps
-  the filesystem it mounted. The box makes its disk now if it hasn't, so
-  it can say which it has.
+  the filesystem it mounted. The agent makes its disk as it starts, before
+  it connects (`ForemanAgent.Application`); a box without one says none,
+  and its VMs move without their memory.
   """
 
   alias ForemanAgent.Config
@@ -37,12 +38,7 @@ defmodule ForemanAgent.VM.MoveReport do
     |> put_address(config)
   end
 
-  defp agent_disk(config) do
-    case Image.ensure_agent_disk(config, ForemanAgent.Runner, fn _stream, _data -> :ok end) do
-      {:ok, %{digest: digest}} -> digest
-      {:error, _} -> nil
-    end
-  end
+  defp agent_disk(config), do: Image.current_agent_disk_digest(config)
 
   defp put_address(report, config) do
     case address(config) do

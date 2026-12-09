@@ -48,24 +48,27 @@ defmodule ForemanAgent.VM.ImageTest do
       id = Image.filesystem_id(Identity.version())
       parent = self()
 
-      expect(RunnerMock, :run, fn "cp", ["-a", source, stage], _opts ->
+      expect(RunnerMock, :run, fn "cp", ["-a", source, copy], _opts ->
         assert source == ctx.release
+        # In a dot-named directory of its own, whose time is left alone:
+        # box.gc takes an old dot-name for abandoned work.
+        stage = Path.dirname(copy)
         assert Path.dirname(stage) == ctx.config.agent_disks
         assert String.starts_with?(Path.basename(stage), ".")
-        File.cp_r!(source, stage)
+        File.cp_r!(source, copy)
         ok()
       end)
 
-      expect(RunnerMock, :run, fn "find", [stage | touch], _opts ->
+      expect(RunnerMock, :run, fn "find", [copy | touch], _opts ->
         assert touch == ["-exec", "touch", "-h", "-d", "@946684800", "{}", "+"]
-        send(parent, {:stage, stage})
+        send(parent, {:copy, copy})
         ok()
       end)
 
       expect(RunnerMock, :run, fn "mkfs.ext4", args, opts ->
-        assert_received {:stage, stage}
+        assert_received {:copy, copy}
 
-        assert ["-q", "-F", "-L", "fm-agent", "-U", ^id, "-E", extended, "-d", ^stage, tmp, _size] =
+        assert ["-q", "-F", "-L", "fm-agent", "-U", ^id, "-E", extended, "-d", ^copy, tmp, _size] =
                  args
 
         assert extended == "hash_seed=#{id},root_owner=0:0"
@@ -89,8 +92,8 @@ defmodule ForemanAgent.VM.ImageTest do
     end
 
     test "a failed build leaves nothing behind", ctx do
-      expect(RunnerMock, :run, fn "cp", ["-a", _source, stage], _opts ->
-        File.mkdir_p!(stage)
+      expect(RunnerMock, :run, fn "cp", ["-a", _source, copy], _opts ->
+        File.mkdir_p!(copy)
         ok()
       end)
 

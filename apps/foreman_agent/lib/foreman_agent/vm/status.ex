@@ -261,9 +261,16 @@ defmodule ForemanAgent.VM.Status do
       ctx
     )
 
+    # A VM keeps the agent disk it booted with until it's next stopped,
+    # whatever release its record names since.
+    booted_agents = for %{"booted" => %{"agent" => agent}} <- metas, do: agent
+
     prune(
       config.agent_disks,
-      MapSet.new([Identity.version() | Enum.map(metas, & &1["agent"])], &"#{&1}.img"),
+      MapSet.new(
+        [Identity.version() | Enum.map(metas, & &1["agent"])] ++ booted_agents,
+        &"#{&1}.img"
+      ),
       ctx
     )
 

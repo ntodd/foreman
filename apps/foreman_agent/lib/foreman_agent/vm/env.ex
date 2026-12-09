@@ -414,6 +414,17 @@ defmodule ForemanAgent.VM.Env do
     end
   end
 
+  # A cold boot forgets what the VM booted with last time before it starts
+  # the new one: if the agent stops before the guest answers, the VM that's
+  # running has no record, rather than the last boot's (whose agent disk
+  # may not be this one's), and nothing moves or resumes it with its memory.
+  defp forget_boot(config, env_id) do
+    case VM.read_meta(config, env_id) do
+      {:ok, %{"booted" => _} = meta} -> VM.write_meta(config, env_id, Map.delete(meta, "booted"))
+      _ -> :ok
+    end
+  end
+
   # Record the operation before handing the snapshot to the hypervisor.
   # A cold boot clears it before starting a new guest process tree.
   defp set_resume_id(config, env_id, op_id) do
@@ -529,8 +540,9 @@ defmodule ForemanAgent.VM.Env do
     else
       true -> p
       false -> p
-      {:ok, _meta} -> drop_snapshot(p, config, log)
-      {:error, _} -> p
+      # Nothing says what the snapshot was taken with, so it can't be
+      # checked: the environment boots afresh.
+      _no_record -> drop_snapshot(p, config, log)
     end
   end
 
@@ -769,6 +781,7 @@ defmodule ForemanAgent.VM.Env do
     log.("info", "Booting the environment's VM\n")
 
     with :ok <- set_resume_id(ctx.config, env_id, nil),
+         :ok <- forget_boot(ctx.config, env_id),
          :ok <- Machine.impl(ctx.config).boot(env_id, spec, ctx.config),
          :ok <- await(env_id, ctx, "didn't come up") do
       log.("info", "VM running (agent #{spec.agent_version})\n")
@@ -805,13 +818,28 @@ defmodule ForemanAgent.VM.Env do
     # On disk before the VM can run from it: whatever happens next, this
     # snapshot is never restored again (VM.suspended?/2). Made new, so not
     # written through anything the VM left in its place.
-    with :ok <- set_resume_id(ctx.config, env_id, op_id),
+    with :ok <- resumable_here(ctx.config, env_id),
+         :ok <- set_resume_id(ctx.config, env_id, op_id),
          :ok <- mark_consumed(snapshot, ctx.runner),
          :ok <- Machine.impl(ctx.config).restore(env_id, spec, ctx.config),
          :ok <- await(env_id, ctx, "didn't come back from its snapshot") do
       discard_snapshot(ctx.config, env_id, ctx.runner)
       log.("info", "VM resumed\n")
       :ok
+    end
+  end
+
+  # Whatever led here, a snapshot resumes only on what it was taken with
+  # (keep_snapshot_compatible/3 has usually dropped one that wasn't).
+  defp resumable_here(config, env_id) do
+    case VM.read_meta(config, env_id) do
+      {:ok, %{"booted" => %{} = booted}} ->
+        if VM.snapshot_compatible?(booted, config),
+          do: :ok,
+          else: {:error, "it was saved with another guest image, agent or agent disk"}
+
+      _ ->
+        {:error, "nothing says what it was saved with"}
     end
   end
 

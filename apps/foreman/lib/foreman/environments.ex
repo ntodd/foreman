@@ -1563,15 +1563,27 @@ defmodule Foreman.Environments do
   defp observe_slot(_env, _inv), do: :ok
 
   # Protocol 14: the agent disk a running or suspended VM booted with. A
-  # box that doesn't say (an older one, or a VM it didn't record it for)
-  # leaves none, and the VM moves without its memory.
+  # box that says the VM is running, suspended or stopped without naming
+  # one (an older box, a VM started before boxes recorded it, or a VM
+  # that isn't running) leaves none, and the VM moves without its memory.
+  # A report that leaves the VM out, or couldn't see into it, changes
+  # nothing.
   defp observe_agent_disk(%Environment{} = env, inv) do
-    digest = inv && inv[:agent_disk]
+    case observed_agent_disk(inv) do
+      {:ok, digest} when digest != env.observed_agent_disk ->
+        env |> Ecto.Changeset.change(observed_agent_disk: digest) |> Repo.update!()
 
-    if env.observed_agent_disk == digest,
-      do: env,
-      else: env |> Ecto.Changeset.change(observed_agent_disk: digest) |> Repo.update!()
+      _ ->
+        env
+    end
   end
+
+  defp observed_agent_disk(%{agent_disk: digest}) when is_binary(digest), do: {:ok, digest}
+
+  defp observed_agent_disk(%{state: state}) when state in ["running", "suspended", "stopped"],
+    do: {:ok, nil}
+
+  defp observed_agent_disk(_inv), do: :unknown
 
   def orphans(box_id), do: :persistent_term.get({__MODULE__, :orphans, box_id}, [])
 

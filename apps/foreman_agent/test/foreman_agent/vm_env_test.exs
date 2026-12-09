@@ -407,6 +407,19 @@ defmodule ForemanAgent.VMEnvTest do
     assert File.read!(path) == "original"
   end
 
+  # Cloud Hypervisor may be running the new boot before the agent hears
+  # from its guest; until then, the old boot's record would name the wrong
+  # agent disk.
+  test "a boot that doesn't come up leaves no record of what the VM booted with", ctx do
+    {:ok, _} = run(create(), ctx)
+    {:ok, _} = run(command("env.stop"), ctx)
+    FakeMachine.reconfigure(boot: {:error, "the VM wouldn't start"})
+
+    assert {:error, _} = run(command("env.start"), ctx)
+    assert {:ok, meta} = VM.read_meta(ctx.config, @env)
+    refute Map.has_key?(meta, "booted")
+  end
+
   test "a legacy VM gets its allocation from the start command", ctx do
     {:ok, _} = run(create(), ctx)
     {:ok, _} = run(command("env.stop"), ctx)
@@ -835,6 +848,25 @@ defmodule ForemanAgent.VMEnvTest do
     # A snapshot holds the guest's cached view of the agent disk: restored
     # over other bytes, its reads of anything it no longer has cached fail
     # their checksums, or return the wrong file.
+    test "one with no record of what it booted with isn't resumed", ctx do
+      {:ok, _} = run(command("env.suspend"), ctx)
+      File.rm!(VM.paths(ctx.config, @env).meta)
+      flush()
+
+      assert {:ok, _} =
+               run(
+                 command("env.rebuild", %{
+                   repo: "acme/hello",
+                   clone_url: "https://github.com/acme/hello.git",
+                   branch: "main"
+                 }),
+                 ctx
+               )
+
+      refute_received {:machine, {:restore, _}, @env}
+      assert_received {:machine, {:boot, _}, @env}
+    end
+
     test "an agent disk replaced since the suspend starts the environment afresh", ctx do
       {:ok, _} = run(command("env.suspend"), ctx)
       disk = Path.join(ctx.config.agent_disks, "#{ForemanAgent.Identity.version()}.img")
@@ -1362,6 +1394,19 @@ defmodule ForemanAgent.VMEnvTest do
 
       assert {:ok, _} = Status.stats(ctx.ctx)
       assert File.stat!(serial).size == 17 * 1024 * 1024
+    end
+
+    # A pull and rebuild after the box was updated leaves the VM running on
+    # the agent disk it booted with, while its record names the box's new
+    # release.
+    test "gc keeps the agent disk a VM booted with", ctx do
+      old = Path.join(ctx.config.agent_disks, "0.0.1.img")
+      File.write!(old, "an older release's disk")
+      {:ok, meta} = VM.read_meta(ctx.config, @env)
+      VM.write_meta(ctx.config, @env, put_in(meta, ["booted", "agent"], "0.0.1"))
+
+      assert {:ok, _} = Status.gc(ctx.ctx)
+      assert File.exists?(old)
     end
 
     test "gc removes what an interrupted download or build left, and keeps what's in use", ctx do

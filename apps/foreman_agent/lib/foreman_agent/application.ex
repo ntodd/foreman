@@ -2,7 +2,7 @@ defmodule ForemanAgent.Application do
   @moduledoc false
   use Application
 
-  alias ForemanAgent.VM.Links
+  alias ForemanAgent.VM.{Image, Links}
 
   require Logger
 
@@ -71,10 +71,20 @@ defmodule ForemanAgent.Application do
   @doc false
   def recover_vms(config) do
     ForemanAgent.VM.Env.recover(config)
+    make_agent_disk(config)
     :ignore
   rescue
     e ->
       Logger.error("couldn't check the VMs at start: #{Exception.message(e)}")
       :ignore
+  end
+
+  # The join says which agent disk the box has (protocol 14), so it's made
+  # now, once per release, rather than while joining.
+  defp make_agent_disk(config) do
+    case Image.ensure_agent_disk(config, ForemanAgent.Runner, fn _, _ -> :ok end) do
+      {:ok, _disk} -> :ok
+      {:error, message} -> Logger.info("no agent disk yet: #{message}")
+    end
   end
 end
