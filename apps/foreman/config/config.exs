@@ -45,6 +45,7 @@ config :foreman, Oban,
        {"*/30 * * * *", Foreman.Jobs.RefreshTokens},
        {"41 * * * *", Foreman.Jobs.CheckAccess},
        {"*/15 * * * *", Foreman.Jobs.SyncRepos},
+       {"5,20,35,50 * * * *", Foreman.Jobs.RebuildPrebuilds},
        {"7 * * * *", Foreman.Jobs.CleanupTailnet},
        {"*/5 * * * *", Foreman.Jobs.Housekeeping},
        {"23 * * * *", Foreman.Jobs.PruneMetrics},
@@ -57,6 +58,10 @@ config :foreman, Oban,
 # How environments are named: "personal" gives <repo>-<n>, "team" gives
 # <repo>-<login>-<n> so developers' environments never collide.
 config :foreman, :slug_style, :personal
+
+# Prebuilds: the free disk a box needs before a prebuild starts there, and
+# the hour (UTC) the nightly rebuilds start. Runtime config can change both.
+config :foreman, prebuild_min_free_disk_gb: 64, prebuild_rebuild_hour: 8
 
 config :foreman, ForemanWeb.Endpoint,
   url: [host: "localhost"],

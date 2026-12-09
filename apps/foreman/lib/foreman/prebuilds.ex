@@ -17,7 +17,7 @@ defmodule Foreman.Prebuilds do
 
   alias Foreman.{Agents, Boxes, GitHub, Operations, Repo, Repos, Scope, Secrets, Tailscale}
   alias Foreman.Operations.{Operation, Redactions}
-  alias Foreman.Prebuilds.Prebuild
+  alias Foreman.Prebuilds.{Inputs, Prebuild}
   alias ForemanProtocol.{Command, Redaction}
 
   require Logger
@@ -125,6 +125,247 @@ defmodule Foreman.Prebuilds do
     box = Boxes.get_box(box.id) || box
     repo = Repo.preload(repo, :owner)
 
+    with :ok <- check_build(scope, repo, box),
+         do: start_build(scope, repo, box, nil)
+  end
+
+  @doc """
+  Has `box` build a prebuild of `repo` again, on no one's behalf, for
+  `reason` (`:changed` or `:nightly`, see `rebuild_due/1`). Unlike a build
+  an admin asks for, it doesn't start while anything else is building on
+  the box, or when the box is low on disk or hasn't said how much it has
+  free: `{:skip, why}`.
+
+  `seen: {ready_id, latest_id}` is what made it due: the ready prebuild
+  and the latest attempt for the repo on the box. When either has changed
+  by the time the build would start (another build finished, or an admin
+  deleted it), it doesn't start.
+  """
+  def build_for_system(repo, box, reason, opts \\ []) when reason in [:changed, :nightly] do
+    box = Boxes.get_box(box.id) || box
+    repo = Repo.preload(repo, :owner)
+
+    with :ok <- check_automatic(repo, box),
+         do: start_build(%Scope{}, repo, box, %{reason: reason, seen: opts[:seen]})
+  end
+
+  @nightly_hours 4
+  # How often a prebuild is built again when GitHub can't say what changed
+  # since it (or the box didn't report its commit), at most.
+  @unknown_change_hours 6
+
+  @doc """
+  Starts the automatic builds that are due, at most one on each box, and
+  returns `{repo_id, box_id, reason}` for each it started. Only a repo
+  with a ready prebuild in use on a box is built again there (building
+  one by hand opts it in), and the prebuild stays in use until the new
+  one is ready.
+
+  A prebuild is due when:
+
+    * `:changed`: the default branch has changed since the prebuild's
+      commit in a file its build depends on (`Foreman.Prebuilds.Inputs`).
+      GitHub is only asked once the repo sync has seen a push since the
+      prebuild was started. When GitHub can't say what changed, or the
+      box didn't report the prebuild's commit, it's built again anyway,
+      but no more than every #{@unknown_change_hours} hours.
+    * `:nightly`: its last build started before the latest nightly hour
+      (`:prebuild_rebuild_hour`, UTC), and that was no more than
+      #{@nightly_hours} hours ago. This picks up feature tags and base
+      images that moved without a commit.
+
+  On each box, the repo whose last build is oldest goes first. After a
+  build fails, its repo waits on that box for the next night.
+  """
+  def rebuild_due(now \\ DateTime.utc_now()) do
+    candidates = in_use()
+    run = %{nightly: nightly_start(now), now: now, latest: latest_attempts(candidates)}
+
+    try do
+      candidates
+      |> Enum.group_by(& &1.box_id)
+      |> Enum.flat_map(fn {box_id, prebuilds} -> rebuild_one(box_id, prebuilds, run) end)
+    after
+      for {{__MODULE__, :compare, _, _} = key, _} <- Process.get(), do: Process.delete(key)
+    end
+  end
+
+  # The ready prebuild each repo's new environments start from on each box.
+  defp in_use do
+    from(p in Prebuild,
+      join: r in assoc(p, :repo),
+      where:
+        p.status == "ready" and is_nil(r.removed_at) and not r.archived and
+          not is_nil(r.devcontainer_path),
+      preload: [repo: r]
+    )
+    |> Repo.all()
+    |> Enum.filter(&is_nil(unused_because(&1.repo, &1)))
+    |> Enum.group_by(&{&1.repo_id, &1.box_id})
+    |> Enum.map(fn {_pair, ready} ->
+      Enum.max_by(ready, &(&1.built_at || &1.inserted_at), DateTime)
+    end)
+  end
+
+  # The latest attempt for each repo, box, branch and config: one query.
+  defp latest_attempts([]), do: %{}
+
+  defp latest_attempts(candidates) do
+    repo_ids = candidates |> Enum.map(& &1.repo_id) |> Enum.uniq()
+
+    from(p in Prebuild, where: p.repo_id in ^repo_ids)
+    |> Repo.all()
+    |> Enum.group_by(&attempt_key/1)
+    |> Map.new(fn {key, attempts} -> {key, Enum.max_by(attempts, & &1.inserted_at, DateTime)} end)
+  end
+
+  defp attempt_key(p), do: {p.repo_id, p.box_id, p.branch, p.config_path}
+
+  # The box is checked before anything is asked of GitHub. A repo whose
+  # build can't be made is passed over for the next; a box that's busy or
+  # low on disk ends it.
+  defp rebuild_one(box_id, prebuilds, run) do
+    with %Boxes.Box{} = box <- Boxes.get_box(box_id),
+         :ok <- check_automatic_box(box) do
+      prebuilds
+      |> Enum.flat_map(fn p ->
+        case run.latest[attempt_key(p)] do
+          nil -> []
+          latest -> [{p, latest}]
+        end
+      end)
+      |> Enum.sort_by(fn {_prebuild, latest} -> latest.inserted_at end, DateTime)
+      |> Enum.reduce_while([], fn {prebuild, latest}, [] ->
+        case due(prebuild, latest, run) do
+          nil -> {:cont, []}
+          reason -> start_due(prebuild, latest, box, reason)
+        end
+      end)
+    else
+      {:skip, why} ->
+        Logger.debug("No automatic prebuilds on box #{box_id}: #{why}")
+        []
+
+      _ ->
+        []
+    end
+  end
+
+  defp start_due(prebuild, latest, box, reason) do
+    name = prebuild.repo.full_name
+
+    case build_for_system(prebuild.repo, box, reason, seen: {prebuild.id, latest.id}) do
+      {:ok, _} ->
+        Logger.info("Building the prebuild of #{name} on #{box.name} again (#{reason})")
+        {:halt, [{prebuild.repo_id, box.id, reason}]}
+
+      {:skip, why} ->
+        Logger.info("Not building the prebuild of #{name} on #{box.name} again: #{why}")
+        {:halt, []}
+
+      {:error, why} ->
+        Logger.warning(
+          "Couldn't build the prebuild of #{name} on #{box.name} again: #{inspect(why)}"
+        )
+
+        {:cont, []}
+    end
+  end
+
+  defp check_automatic_box(box) do
+    cond do
+      box.placement_state != "active" -> {:skip, "the box is #{box.placement_state}"}
+      not Boxes.online?(box.id) -> {:skip, "the box is offline"}
+      building_on?(box) -> {:skip, "another prebuild is building on the box"}
+      true -> check_automatic_disk(box)
+    end
+  end
+
+  defp due(prebuild, latest, run) do
+    cond do
+      latest.status == "building" -> nil
+      run.nightly && DateTime.before?(latest.inserted_at, run.nightly) -> :nightly
+      # A build since this one failed: wait for the night.
+      latest.id != prebuild.id -> nil
+      changed?(prebuild, run.now) -> :changed
+      true -> nil
+    end
+  end
+
+  # The latest nightly hour, while it's no more than a few hours ago (past
+  # midnight too); nil otherwise.
+  defp nightly_start(now) do
+    hour = Application.get_env(:foreman, :prebuild_rebuild_hour, 8)
+    now = DateTime.shift_zone!(now, "Etc/UTC")
+    today = DateTime.new!(DateTime.to_date(now), Time.new!(hour, 0, 0, {0, 6}))
+    start = if DateTime.before?(now, today), do: DateTime.add(today, -1, :day), else: today
+    if DateTime.diff(now, start, :second) < @nightly_hours * 3600, do: start
+  end
+
+  defp changed?(%{repo: repo} = prebuild, now) do
+    with pushed when is_binary(pushed) <- repo.devcontainer_pushed_at,
+         {:ok, pushed, _} <- DateTime.from_iso8601(pushed),
+         true <- DateTime.after?(pushed, prebuild.inserted_at) do
+      case inputs_changed(repo, prebuild) do
+        :unknown -> DateTime.diff(now, prebuild.inserted_at, :hour) >= @unknown_change_hours
+        changed -> changed
+      end
+    else
+      _ -> false
+    end
+  end
+
+  # GitHub lists 300 changed files at most.
+  @max_files 300
+
+  defp inputs_changed(_repo, %{commit_sha: nil}), do: :unknown
+
+  defp inputs_changed(repo, prebuild) do
+    case compare(repo, prebuild.commit_sha) do
+      # No GitHub to ask: the nightly build covers it.
+      {:error, reason} when reason in [:not_configured, :not_installed] ->
+        false
+
+      {:error, _reason} ->
+        :unknown
+
+      # The branch was rewritten, and the prebuild's commit isn't in it.
+      {:ok, %{behind_by: behind}} when behind > 0 ->
+        true
+
+      {:ok, %{ahead_by: 0}} ->
+        false
+
+      # A build input in the list is enough, even in one GitHub cut short;
+      # without one, a list cut short can't say.
+      {:ok, %{files: files} = found} when is_list(files) ->
+        cond do
+          Enum.any?(files, &Inputs.affects_build?(&1, prebuild.config_path)) -> true
+          Map.get(found, :file_count, length(files)) >= @max_files -> :unknown
+          true -> false
+        end
+
+      {:ok, _} ->
+        :unknown
+    end
+  end
+
+  # Asked once per repo and commit in a run, whichever boxes have it.
+  defp compare(repo, commit) do
+    key = {__MODULE__, :compare, repo.id, commit}
+
+    with nil <- Process.get(key) do
+      result = GitHub.compare(repo, commit, repo.default_branch)
+      Process.put(key, result)
+      result
+    end
+  end
+
+  # The command is made before anything is recorded, and the prebuild and
+  # its operation are recorded together, so nothing that fails on the way
+  # leaves a prebuild building with nothing to finish it (which would
+  # block every build after it).
+  defp start_build(scope, repo, box, automatic) do
     prebuild = %Prebuild{
       id: Ecto.UUID.generate(),
       repo_id: repo.id,
@@ -134,26 +375,25 @@ defmodule Foreman.Prebuilds do
       repos: Repos.token_repos(repo)
     }
 
-    # The command is made before anything is recorded, and the prebuild and
-    # its operation are recorded together, so nothing that fails on the way
-    # leaves a prebuild building with nothing to finish it (which would
-    # block every build after it).
-    with :ok <- check_build(scope, repo, box),
-         {:ok, cmd, redact} <- build_command(repo, box, prebuild),
-         {:ok, {prebuild, op}} <- reserve_build(scope, repo, box, prebuild, cmd) do
+    with {:ok, cmd, redact} <- build_command(repo, box, prebuild),
+         {:ok, {prebuild, op}} <- reserve_build(scope, repo, box, prebuild, cmd, automatic) do
       Redactions.put_values(op.id, redact)
       send_build(box, prebuild, op, cmd)
+    else
+      {:error, {:skip, why}} -> {:skip, why}
+      other -> other
     end
   end
 
-  defp reserve_build(scope, repo, box, prebuild, cmd) do
+  # Checked again under the box's lock: another build, an admin's or an
+  # automatic one, can have started while the command was made, and the
+  # box can have reported less free disk since.
+  defp reserve_build(scope, repo, box, prebuild, cmd, automatic) do
     Repo.transact(fn ->
-      row = from b in Boxes.Box, where: b.id == ^box.id, select: b.id
-      Repo.one!(if Repo.sqlite?(), do: row, else: lock(row, "FOR UPDATE"))
+      row = from b in Boxes.Box, where: b.id == ^box.id, select: b.capacity
+      capacity = Repo.one!(if Repo.sqlite?(), do: row, else: lock(row, "FOR UPDATE"))
 
-      if building?(repo, box) do
-        {:error, "A prebuild is already building on this box."}
-      else
+      with :ok <- reserve_check(repo, %{box | capacity: capacity}, automatic) do
         op =
           Operations.create!(%{
             id: cmd.op_id,
@@ -161,7 +401,8 @@ defmodule Foreman.Prebuilds do
             user_id: Scope.user_id(scope),
             action: "box.prebuild",
             command: "box.prebuild",
-            args: %{"prebuild_id" => prebuild.id, "repo" => repo.full_name},
+            trigger: if(automatic, do: "automatic", else: "request"),
+            args: build_args(prebuild, repo, automatic),
             status: "dispatched",
             dispatched_at: DateTime.utc_now()
           })
@@ -171,20 +412,128 @@ defmodule Foreman.Prebuilds do
     end)
   end
 
+  defp reserve_check(repo, box, nil) do
+    cond do
+      building?(repo, box) ->
+        {:error, "A prebuild is already building on this box."}
+
+      automatic_building_on?(box) ->
+        {:error, "An automatic prebuild is building on this box. Try again once it's done."}
+
+      true ->
+        check_disk(box)
+    end
+  end
+
+  defp reserve_check(repo, box, %{seen: seen}) do
+    cond do
+      building_on?(box) -> {:error, {:skip, "another prebuild is building on the box"}}
+      not still_due?(repo, box, seen) -> {:error, {:skip, "its prebuild changed since"}}
+      true -> with {:skip, why} <- check_automatic_disk(box), do: {:error, {:skip, why}}
+    end
+  end
+
+  # The ready prebuild is still there and nothing was built since.
+  defp still_due?(_repo, _box, nil), do: true
+
+  defp still_due?(repo, box, {ready_id, latest_id}) do
+    latest =
+      Repo.one(
+        from p in Prebuild,
+          where:
+            p.repo_id == ^repo.id and p.box_id == ^box.id and p.branch == ^repo.default_branch and
+              p.config_path == ^config_path(repo),
+          order_by: [desc: p.inserted_at],
+          limit: 1,
+          select: p.id
+      )
+
+    latest == latest_id and
+      Repo.exists?(from p in Prebuild, where: p.id == ^ready_id and p.status == "ready")
+  end
+
+  defp build_args(prebuild, repo, nil),
+    do: %{"prebuild_id" => prebuild.id, "repo" => repo.full_name}
+
+  defp build_args(prebuild, repo, %{reason: reason}),
+    do: Map.put(build_args(prebuild, repo, nil), "reason", Atom.to_string(reason))
+
   defp check_build(scope, repo, box) do
     cond do
       not Scope.admin?(scope) -> {:error, :unauthorized}
       is_nil(repo.devcontainer_path) -> {:error, "The repo has no devcontainer."}
       building?(repo, box) -> {:error, "A prebuild is already building on this box."}
       not Boxes.online?(box.id) -> {:error, "The box is offline."}
-      true -> Boxes.check_vm(box)
+      true -> with :ok <- Boxes.check_vm(box), do: check_disk(box)
     end
   end
+
+  # A box that hasn't said how much disk it has free can still build one
+  # by hand; an admin is there to see how it goes.
+  defp check_disk(box) do
+    free = disk_free_mb(box)
+
+    if free && free < min_free_disk_mb(),
+      do:
+        {:error,
+         "The box has #{div(trunc(free), 1024)} GB of disk free. A prebuild needs at least #{min_free_disk_gb()} GB."},
+      else: :ok
+  end
+
+  defp check_automatic(repo, box) do
+    cond do
+      is_nil(repo.devcontainer_path) -> {:skip, "the repo has no devcontainer"}
+      box.placement_state != "active" -> {:skip, "the box is #{box.placement_state}"}
+      not Boxes.online?(box.id) -> {:skip, "the box is offline"}
+      building_on?(box) -> {:skip, "another prebuild is building on the box"}
+      Boxes.check_vm(box) != :ok -> {:skip, "the box can't run environments"}
+      true -> check_automatic_disk(box)
+    end
+  end
+
+  defp check_automatic_disk(box) do
+    free = disk_free_mb(box)
+
+    cond do
+      is_nil(free) ->
+        {:skip, "the box hasn't said how much disk it has free"}
+
+      free < min_free_disk_mb() ->
+        {:skip,
+         "the box has #{div(trunc(free), 1024)} GB of disk free, under #{min_free_disk_gb()} GB"}
+
+      true ->
+        :ok
+    end
+  end
+
+  # The free disk the box last reported. One that couldn't read its disk
+  # reports none at all.
+  defp disk_free_mb(%{capacity: %{"disk_mb" => total, "disk_free_mb" => free}})
+       when is_number(total) and total > 0 and is_number(free),
+       do: free
+
+  defp disk_free_mb(_box), do: nil
+
+  defp min_free_disk_gb, do: Application.get_env(:foreman, :prebuild_min_free_disk_gb, 64)
+  defp min_free_disk_mb, do: min_free_disk_gb() * 1024
 
   defp building?(repo, box) do
     Repo.exists?(
       from p in Prebuild,
         where: p.repo_id == ^repo.id and p.box_id == ^box.id and p.status == "building"
+    )
+  end
+
+  defp building_on?(box),
+    do: Repo.exists?(from p in Prebuild, where: p.box_id == ^box.id and p.status == "building")
+
+  defp automatic_building_on?(box) do
+    Repo.exists?(
+      from p in Prebuild,
+        join: o in Operation,
+        on: o.id == p.op_id,
+        where: p.box_id == ^box.id and p.status == "building" and o.trigger == "automatic"
     )
   end
 
@@ -345,6 +694,7 @@ defmodule Foreman.Prebuilds do
         status: "ready",
         error: nil,
         size_mb: size(op.result),
+        commit_sha: commit(op.result),
         built_at: DateTime.utc_now()
       )
       |> Repo.update!()
@@ -379,6 +729,12 @@ defmodule Foreman.Prebuilds do
 
   defp size(%{"size_mb" => mb}) when is_integer(mb) and mb >= 0, do: mb
   defp size(_result), do: nil
+
+  defp commit(%{"commit" => sha}) when is_binary(sha) do
+    if sha =~ ~r/\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z/, do: sha
+  end
+
+  defp commit(_result), do: nil
 
   @doc """
   Called as a box's agent joins: fails the builds it was sent and doesn't
