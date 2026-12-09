@@ -314,6 +314,20 @@ defmodule Foreman.MoveGroupsTest do
       assert Repo.reload!(env).observed_agent_disk == String.duplicate("d", 64)
     end
 
+    # A move's commit changes the environment's box in one transaction; a
+    # report from the box it left, read before that and written after,
+    # says nothing about its VM now.
+    test "isn't changed by a report from a box the environment has left", ctx do
+      other = box(@move, owner_user_id: ctx.user.id, protocol_version: 14)
+      env = environment_fixture(user: ctx.user, box: ctx.box)
+      Environments.observe_agent_disk(env, booted(env, String.duplicate("d", 64)))
+      stale = Repo.reload!(env)
+
+      stale |> Ecto.Changeset.change(box_id: other.id) |> Repo.update!()
+      Environments.observe_agent_disk(stale, booted(env, nil, "stopped"))
+      assert Repo.reload!(env).observed_agent_disk == String.duplicate("d", 64)
+    end
+
     test "is forgotten by a box too old to say", ctx do
       old = box(@move, owner_user_id: ctx.user.id, protocol_version: 13)
 

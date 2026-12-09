@@ -146,9 +146,21 @@ defmodule ForemanAgent.VM.ImageTest do
     end
   end
 
-  # The real thing, where mkfs.ext4 is installed (the boxes, Linux CI).
-  if System.find_executable("mkfs.ext4") == nil,
-    do: @tag(skip: "needs mkfs.ext4")
+  # The real thing, where mkfs.ext4 is new enough to set every time to
+  # SOURCE_DATE_EPOCH (1.47.1). Older ones copy each file's ctime, which
+  # nothing but the clock sets, so two boxes on one never make the same
+  # disk, and their VMs move cold.
+  mke2fs_version =
+    with path when is_binary(path) <- System.find_executable("mkfs.ext4"),
+         {out, _} <- System.cmd(path, ["-V"], stderr_to_stdout: true),
+         [_, version] <- Regex.run(~r/mke2fs (\d+\.\d+(?:\.\d+)?)/, out) do
+      version |> String.split(".") |> Enum.map(&String.to_integer/1)
+    else
+      _ -> nil
+    end
+
+  if mke2fs_version == nil or mke2fs_version < [1, 47, 1],
+    do: @tag(skip: "needs mkfs.ext4 1.47.1 or later")
 
   test "two boxes make the same bytes from the same release, unpacked differently", ctx do
     second = release(Path.join(ctx.dir, "second-release"), 5..1//-1)
@@ -161,6 +173,8 @@ defmodule ForemanAgent.VM.ImageTest do
     box_b = %{ctx.config | agent_disks: Path.join(ctx.dir, "box-b")}
 
     assert {:ok, a} = Image.ensure_agent_disk(box_a, runner, &quiet/2, ctx.release)
+    # Made at another time, too.
+    Process.sleep(1_100)
     assert {:ok, b} = Image.ensure_agent_disk(box_b, runner, &quiet/2, second)
     assert a.digest == b.digest
     assert File.read!(a.path) == File.read!(b.path)

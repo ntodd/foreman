@@ -204,8 +204,10 @@ defmodule ForemanAgent.VM.Image do
   release. `mkfs.ext4` picks a random filesystem id and hash seed and
   copies the files' times, so the disk is made from a copy of the release
   with every time set to the same moment, with a filesystem id and hash
-  seed made from the version. Two boxes on the same e2fsprogs then make
-  the same image; the SHA-256 says whether they did.
+  seed made from the version. Two boxes on the same e2fsprogs, 1.47.1 or
+  later, then make the same image; the SHA-256 says whether they did.
+  Older ones copy each file's ctime, which only the clock sets, so their
+  disks never match and their VMs move cold.
   """
   @spec ensure_agent_disk(Config.t(), module(), (String.t(), String.t() -> any())) ::
           {:ok, %{version: String.t(), path: Path.t(), digest: String.t()}}

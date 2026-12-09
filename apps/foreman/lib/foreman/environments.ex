@@ -1567,11 +1567,20 @@ defmodule Foreman.Environments do
   # one (an older box, a VM started before boxes recorded it, or a VM
   # that isn't running) leaves none, and the VM moves without its memory.
   # A report that leaves the VM out, or couldn't see into it, changes
-  # nothing.
-  defp observe_agent_disk(%Environment{} = env, inv) do
+  # nothing. It's written only while the environment is still on the box
+  # that sent it: a move's commit changes its box in one transaction, and
+  # the box it left can't speak for its VM after that.
+  @doc false
+  def observe_agent_disk(%Environment{} = env, inv) do
     case observed_agent_disk(inv) do
       {:ok, digest} when digest != env.observed_agent_disk ->
-        env |> Ecto.Changeset.change(observed_agent_disk: digest) |> Repo.update!()
+        {count, _} =
+          Repo.update_all(
+            from(e in Environment, where: e.id == ^env.id and e.box_id == ^env.box_id),
+            set: [observed_agent_disk: digest]
+          )
+
+        if count == 1, do: %{env | observed_agent_disk: digest}, else: env
 
       _ ->
         env
