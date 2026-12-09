@@ -151,7 +151,9 @@ What runs where:
 - The clone is brought up to the branch's tip when the environment is
   made, with that user's own token, so a prebuild a few days old gives
   today's code (and rebuilds whatever layers changed). Files the hooks
-  made in the tree, like `node_modules`, stay.
+  made in the tree, like `node_modules`, stay. Only the files the branch
+  changed since the prebuild are written, so the rest keep their
+  timestamps and a build tool like Mix only recompiles what changed.
 - The prebuild clones with a GitHub token that can only read the repo
   (and its extra repos). By default it gets no secrets at all: no user,
   repo, owner or environment secrets, and no Tailscale key. A hook that

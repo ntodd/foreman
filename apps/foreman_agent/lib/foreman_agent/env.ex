@@ -108,6 +108,7 @@ defmodule ForemanAgent.Env do
          :ok <- ensure_dirs(paths),
          {:ok, _} <- write_secrets(paths, p.files),
          :ok <- if(adopted?, do: refresh_clone(paths, p, ctx), else: ensure_clone(paths, p, ctx)),
+         :ok <- if(Map.get(p, :prebuild) == true, do: record_commit(paths, p, ctx), else: :ok),
          :ok <- if(pull?, do: pull(p, ctx), else: :ok),
          {:ok, prepared} <- prepare(paths, spec, p.compose_env, ctx),
          {:ok, result} <- devcontainer_up(paths, spec, prepared, p, ctx, opts) do
@@ -182,23 +183,30 @@ defmodule ForemanAgent.Env do
   # this environment's own token and checked out, so it starts from the
   # branch as it is now. What the prebuild's hooks made in the tree stays.
   # Anything that doesn't work out, it's cloned afresh.
+  #
+  # A new git directory starts with an empty index, and checking out from
+  # an empty index rewrites every file. That gives files the branch didn't
+  # change a new mtime, and build tools that go by mtimes (Mix among them)
+  # then redo work the prebuild already did. So the checkout starts from
+  # the index of the commit the prebuild cloned, refreshed against the
+  # files on disk (seed_index/5), and only writes the files that differ
+  # from the branch.
   defp refresh_clone(paths, p, ctx) do
     git_dir = Path.join(paths.clone, ".git")
     helper = write_credential_helper(paths)
     tracking = "refs/remotes/origin/" <> p.branch
+    built_from = take_prebuild_commit(paths)
+
+    fetch =
+      ["fetch", "--no-tags", "--no-recurse-submodules", "origin"] ++
+        ["+refs/heads/#{p.branch}:#{tracking}"]
 
     result =
       with {:ok, %File.Stat{type: :directory}} <- File.lstat(paths.clone),
            {:ok, %File.Stat{type: :directory}} <- File.lstat(git_dir),
            :ok <- new_git_dir(paths.clone, git_dir, helper, p, ctx),
-           {:ok, _} <-
-             git_in(
-               paths.clone,
-               helper,
-               p,
-               ["fetch", "--no-tags", "origin", "+refs/heads/#{p.branch}:#{tracking}"],
-               ctx
-             ),
+           {:ok, _} <- git_in(paths.clone, helper, p, fetch, ctx),
+           :ok <- seed_index(paths.clone, helper, p, {built_from, tracking}, ctx),
            {:ok, _} <-
              git_in(paths.clone, helper, p, ["checkout", "-f", "-B", p.branch, tracking], ctx) do
         :ok
@@ -218,6 +226,74 @@ defmodule ForemanAgent.Env do
              do: clone(paths, p, ctx)
     end
   end
+
+  # The index from the commit the prebuild cloned, refreshed against the
+  # files on disk, so the checkout keeps the files that already match the
+  # branch and deletes the ones the branch no longer has. When a
+  # .gitattributes changed since, which can change how unchanged files are
+  # written, the index isn't refreshed: the checkout writes every file and
+  # still deletes. Whenever the rest is in doubt, the index stays empty and
+  # the checkout writes every file, as it always did: there's no record of
+  # the commit, or the fetch didn't bring it (the branch was rewritten);
+  # the branch has submodules; or one of these git commands fails.
+  defp seed_index(_clone, _helper, _p, {nil, _tracking}, _ctx), do: :ok
+
+  defp seed_index(clone, helper, p, {base, tracking}, ctx) do
+    git = &git_in(clone, helper, p, &1, ctx, quiet: true)
+    attributes = ["diff", "--name-only", base, tracking, "--", ":(glob)**/.gitattributes"]
+
+    with {:ok, _} <- git.(["rev-parse", "--verify", "--quiet", base <> "^{commit}"]),
+         {:ok, ""} <- git.(["ls-tree", "--name-only", tracking, "--", ".gitmodules"]),
+         {:ok, changed} <- git.(attributes),
+         {:ok, _} <- git.(["read-tree", base]),
+         {:ok, _} <-
+           if(changed == "", do: git.(["update-index", "-q", "--refresh"]), else: {:ok, ""}) do
+      :ok
+    else
+      _ ->
+        _ = File.rm(Path.join([clone, ".git", "index"]))
+        :ok
+    end
+  end
+
+  @commit ~r/\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z/
+
+  # When a prebuild is built, the commit its clone starts at, before any of
+  # the repo's code has run, for the environments made from it
+  # (refresh_clone/3). Best effort: without it, they write every file.
+  defp record_commit(paths, p, ctx) do
+    helper = Path.join(paths.meta, "git-credential")
+
+    with {:ok, out} <-
+           git_in(paths.clone, helper, p, ["rev-parse", "--verify", "HEAD"], ctx, quiet: true),
+         sha = String.trim(out),
+         true <- sha =~ @commit,
+         :ok <- SafeFS.write_atomic(prebuild_commit_path(paths), sha <> "\n", 0o600) do
+      :ok
+    else
+      other ->
+        ctx.log.("info", "Couldn't record the clone's commit: #{inspect_short(other)}\n")
+        :ok
+    end
+  end
+
+  # Read once, and removed: it's only for the create that takes the
+  # prebuild over.
+  defp take_prebuild_commit(paths) do
+    path = prebuild_commit_path(paths)
+    read = File.read(path)
+    _ = File.rm(path)
+
+    with {:ok, content} <- read,
+         sha = String.trim(content),
+         true <- sha =~ @commit do
+      sha
+    else
+      _ -> nil
+    end
+  end
+
+  defp prebuild_commit_path(paths), do: Path.join(paths.meta, "prebuild-commit")
 
   # A git directory of the environment's own, which the fetch then fills
   # from the remote: nothing the prebuild's code could have left in the
@@ -254,14 +330,19 @@ defmodule ForemanAgent.Env do
     end
   end
 
-  defp git_in(dir, helper, p, args, ctx) do
-    opts =
+  defp git_in(dir, helper, p, args, ctx, opts \\ []) do
+    config =
       ["-c", "credential.helper=", "-c", "credential.helper=" <> helper] ++
         ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"] ++
         ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always"] ++
         http_protocol(p.clone_url)
 
-    case cmd(ctx, ctx.config.git, opts ++ ["-C", dir | args], env: %{}, label: "git #{hd(args)}") do
+    case cmd(
+           ctx,
+           ctx.config.git,
+           config ++ ["-C", dir | args],
+           [env: %{}, label: "git #{hd(args)}"] ++ opts
+         ) do
       {:ok, out} -> {:ok, out}
       {:error, output} -> {:error, "git #{hd(args)} failed: #{last_lines(output)}"}
     end
