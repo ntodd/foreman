@@ -18,7 +18,8 @@ defmodule Foreman.MovesTest do
     "cpu_flags" => String.duplicate("a", 64),
     "kernel" => "6.12.118",
     "guest" => String.duplicate("b", 64),
-    "pool" => "10.250"
+    "pool" => "10.250",
+    "agent_disk" => String.duplicate("d", 64)
   }
 
   setup do
@@ -259,7 +260,8 @@ defmodule Foreman.MovesTest do
           desired_state: "suspended",
           observed_state: "suspended",
           vm_size: %{"cpus" => 2, "memory_mb" => 4096},
-          observed_net_slot: 3
+          observed_net_slot: 3,
+          observed_agent_disk: String.duplicate("d", 64)
         )
         |> Repo.update!()
 
@@ -279,6 +281,15 @@ defmodule Foreman.MovesTest do
       assert move.mode == "cold"
       assert {:cold, why} = Moves.kind(Repo.reload!(ctx.env) |> Repo.preload(:box), ctx.to)
       assert why =~ there.slug
+    end
+
+    test "moves cold when its VM booted with another agent disk than the other box has", ctx do
+      ctx.env
+      |> Ecto.Changeset.change(observed_agent_disk: String.duplicate("9", 64))
+      |> Repo.update!()
+
+      {:ok, move} = Moves.start(ctx.scope, ctx.env, ctx.to)
+      assert move.mode == "cold"
     end
 
     test "moves with its saved memory to a box in its move group", ctx do
@@ -361,7 +372,8 @@ defmodule Foreman.MovesTest do
           desired_state: "running",
           observed_state: "running",
           vm_size: %{"cpus" => 2, "memory_mb" => 4096},
-          observed_net_slot: 3
+          observed_net_slot: 3,
+          observed_agent_disk: String.duplicate("d", 64)
         )
         |> Repo.update!()
 
@@ -406,6 +418,29 @@ defmodule Foreman.MovesTest do
     test "moves cold when its box hasn't said which slot its VM holds", ctx do
       ctx.env |> Ecto.Changeset.change(observed_net_slot: nil) |> Repo.update!()
       assert {:cold, _why} = kind(ctx.env, ctx.to)
+    end
+
+    # The guest keeps the agent disk's filesystem cached; on another box's
+    # disk, even one made from the same release, its reads of anything it
+    # no longer has cached fail their checksums or return the wrong file.
+    test "stops and moves cold when its VM booted with another agent disk than the other box has",
+         ctx do
+      ctx.env
+      |> Ecto.Changeset.change(observed_agent_disk: String.duplicate("9", 64))
+      |> Repo.update!()
+
+      assert {:cold, why} = kind(ctx.env, ctx.to)
+      assert why =~ "agent disk"
+      assert why =~ "stopped and started"
+
+      {:ok, move} = Moves.start(ctx.scope, ctx.env, ctx.to)
+      assert {move.mode, move.start_after} == {"cold", true}
+    end
+
+    test "moves cold when its box hasn't said which agent disk its VM booted with", ctx do
+      ctx.env |> Ecto.Changeset.change(observed_agent_disk: nil) |> Repo.update!()
+      assert {:cold, why} = kind(ctx.env, ctx.to)
+      assert why =~ "agent disk"
     end
 
     test "moves cold when either box is too old to say which slots its VMs hold", ctx do

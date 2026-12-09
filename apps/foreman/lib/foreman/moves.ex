@@ -229,6 +229,18 @@ defmodule Foreman.Moves do
       old = Enum.find([env.box, to], &(not says_slots?(&1))) ->
         {:error, "It can't keep its memory until #{old.name} runs a newer agent."}
 
+      # Protocol 14. The guest has the agent disk's filesystem cached, so
+      # it has to find the same bytes under it on the other box.
+      is_nil(env.observed_agent_disk) ->
+        {:error,
+         "It can't keep its memory: its VM started before its box recorded which agent disk " <>
+           "it uses. It can once it's been stopped and started."}
+
+      env.observed_agent_disk != to.move["agent_disk"] ->
+        {:error,
+         "It can't keep its memory there: its VM started with a different agent disk from " <>
+           "the one #{to.name} has. It can once it's been stopped and started."}
+
       is_nil(slot) ->
         {:error,
          "It can't keep its memory: its box hasn't said which network address its VM has."}

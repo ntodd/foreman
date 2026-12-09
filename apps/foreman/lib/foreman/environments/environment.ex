@@ -26,6 +26,9 @@ defmodule Foreman.Environments.Environment do
     field :net_slot, :integer
     # What its box says its VM holds (protocol 13); see Foreman.Environments.NetSlots.
     field :observed_net_slot, :integer
+    # The SHA-256 of the agent disk its VM booted with, as its box says
+    # (protocol 14). A VM keeps its memory only on a box with the same one.
+    field :observed_agent_disk, :string
     field :branch, :string
     field :desired_authority, :map
     field :desired_state, :string, default: "running"

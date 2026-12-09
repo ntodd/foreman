@@ -14,10 +14,14 @@ defmodule ForemanAgent.VM.MoveReport do
   feature flags, and the kernel, whose KVM decides which of them a guest
   gets. The guest image and the address pool its slots come from have to
   match too. The control plane groups boxes that agree.
+
+  So does the agent disk (protocol 14), byte for byte: a moving VM keeps
+  the filesystem it mounted. The box makes its disk now if it hasn't, so
+  it can say which it has.
   """
 
   alias ForemanAgent.Config
-  alias ForemanAgent.VM.Helper
+  alias ForemanAgent.VM.{Helper, Image}
 
   @spec report(Config.t()) :: map()
   def report(%Config{} = config) do
@@ -29,7 +33,15 @@ defmodule ForemanAgent.VM.MoveReport do
     |> put(:kernel, read(Path.join(config.proc, "sys/kernel/osrelease")) |> trim())
     |> put(:guest, config.guest_sha256)
     |> put(:pool, pool(config))
+    |> put(:agent_disk, agent_disk(config))
     |> put_address(config)
+  end
+
+  defp agent_disk(config) do
+    case Image.ensure_agent_disk(config, ForemanAgent.Runner, fn _stream, _data -> :ok end) do
+      {:ok, %{digest: digest}} -> digest
+      {:error, _} -> nil
+    end
   end
 
   defp put_address(report, config) do

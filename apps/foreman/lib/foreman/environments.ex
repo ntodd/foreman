@@ -1533,6 +1533,7 @@ defmodule Foreman.Environments do
     observed = if inv, do: inv.state, else: "missing"
     Agents.LifecycleState.record(env.box_id, env.id, observed)
     observe_slot(env, inv)
+    env = observe_agent_disk(env, inv)
 
     size =
       if inv && inv[:vm_size],
@@ -1560,6 +1561,17 @@ defmodule Foreman.Environments do
        do: NetSlots.observe(env, inv && inv[:net_slot])
 
   defp observe_slot(_env, _inv), do: :ok
+
+  # Protocol 14: the agent disk a running or suspended VM booted with. A
+  # box that doesn't say (an older one, or a VM it didn't record it for)
+  # leaves none, and the VM moves without its memory.
+  defp observe_agent_disk(%Environment{} = env, inv) do
+    digest = inv && inv[:agent_disk]
+
+    if env.observed_agent_disk == digest,
+      do: env,
+      else: env |> Ecto.Changeset.change(observed_agent_disk: digest) |> Repo.update!()
+  end
 
   def orphans(box_id), do: :persistent_term.get({__MODULE__, :orphans, box_id}, [])
 

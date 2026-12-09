@@ -125,6 +125,7 @@ defmodule Foreman.Fixtures do
       feature_version: Map.get(attrs, :feature_version),
       net_slot: Map.get(attrs, :net_slot),
       observed_net_slot: Map.get(attrs, :observed_net_slot),
+      observed_agent_disk: Map.get(attrs, :observed_agent_disk),
       vm_size: Map.get(attrs, :vm_size)
     }
     |> Repo.insert!()

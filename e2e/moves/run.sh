@@ -142,6 +142,17 @@ env_field() { # slug, field
   cp_eval "E2EMoves.env(\"$1\")" | sed -n "s/^ENV .* $2=\([^ ]*\).*/\1/p"
 }
 
+# A VM keeps its memory in a move only once its box has said which agent
+# disk it booted with, which the box's inventory brings.
+wait_disk() { # slug
+  i=0
+  until [ -n "$(env_field "$1" disk)" ]; do
+    i=$((i + 3))
+    [ "$i" -lt 120 ] || fail "$1's box never said which agent disk its VM booted with"
+    sleep 3
+  done
+}
+
 wait_env() { # slug, field, value, seconds
   i=0
   until [ "$(env_field "$1" "$2")" = "$3" ]; do
@@ -354,6 +365,7 @@ grep -q "PROBE ballast 1024" "$work/beat.log" || fail "the guest's memory wasn't
 sample_memory 1 "$env_id"
 lv_click "/environments/$env_id" action '{"do":"suspend"}' >/dev/null || fail "couldn't suspend"
 wait_env "$slug" observed suspended 300
+wait_disk "$slug"
 echo "ok: suspended; the VM peaked at $(memory_peak 1 current) MiB of its $(memory_peak 1 max) MiB limit" \
   "($(memory_peak 1 anon) MiB its own, $(memory_peak 1 file) MiB page cache, $(memory_peak 1 file_dirty) MiB dirty)"
 size=$(data_size 1)
@@ -391,6 +403,7 @@ echo "ok: back on box1, and it starts there"
 
 # -- running, live -----------------------------------------------------------------
 say "a running environment moves live, and keeps running"
+wait_disk "$slug"
 read -r boot_before _ <<EOF
 $(beat)
 EOF

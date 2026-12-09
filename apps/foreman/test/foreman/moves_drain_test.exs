@@ -17,7 +17,8 @@ defmodule Foreman.MovesDrainTest do
     "cpu_flags" => String.duplicate("a", 64),
     "kernel" => "6.12.118",
     "guest" => String.duplicate("b", 64),
-    "pool" => "10.250"
+    "pool" => "10.250",
+    "agent_disk" => String.duplicate("d", 64)
   }
 
   setup do
@@ -216,7 +217,8 @@ defmodule Foreman.MovesDrainTest do
           preferred_box_id: ctx.home.id,
           desired_state: "running",
           observed_state: "running",
-          observed_net_slot: 5
+          observed_net_slot: 5,
+          observed_agent_disk: String.duplicate("d", 64)
         )
         |> Ecto.Changeset.change(return_home: true)
         |> Repo.update!()

@@ -20,6 +20,15 @@ defmodule ForemanAgent.VM.Move do
     image, which both boxes have), and the snapshot. The box it goes to
     has to run the same guest image and agent release, or it couldn't
     resume it, and holds its address slot so it resumes on the same tap.
+  - `live`: the same disks while the VM runs, then its memory.
+
+  A VM that keeps its memory (suspended or live) also keeps the agent
+  disk's filesystem it mounted: the guest has its superblock, inodes and
+  directories cached, and reads anything else from the disk this box
+  gives it. Each box makes its own agent disk, so this box's has to be
+  the same bytes as the one the VM booted with, which its record says
+  (`booted.agent_disk`). One that isn't, or a VM with no record of it,
+  moves cold.
 
   The two boxes prove themselves to each other with the move's token
   (`ForemanAgent.VM.Move.Transfer`). What arrives is from a box this
@@ -48,6 +57,7 @@ defmodule ForemanAgent.VM.Move do
 
     with :ok <- not_here(config, p.env_id, paths),
          {:ok, files} <- expected_files(p.mode, config, log),
+         {:ok, agent} <- agent_disk(p.mode, ctx, log),
          :ok <- fresh_stage(stage) do
       expect = %{
         move_id: p.move_id,
@@ -68,7 +78,7 @@ defmodule ForemanAgent.VM.Move do
                  config.move_timeout
                ),
              {:ok, record} <- arrived_record(stage, p),
-             :ok <- resumable(p.mode, record, config),
+             :ok <- resumable(p.mode, record, config, agent),
              :ok <- place(stage, paths, record, p, config) do
           log.("info", "#{p.slug} is here\n")
           {:ok, arrival(p.mode, record)}
@@ -84,6 +94,10 @@ defmodule ForemanAgent.VM.Move do
       end
     end
   end
+
+  # The agent disk a VM arriving with its memory has to have booted with.
+  defp agent_disk("cold", _ctx, _log), do: {:ok, nil}
+  defp agent_disk(_mode, ctx, log), do: Image.ensure_agent_disk(ctx.config, ctx.runner, log)
 
   defp from(%{from: from}) when is_binary(from), do: " from #{from}"
   defp from(_p), do: ""
@@ -135,11 +149,11 @@ defmodule ForemanAgent.VM.Move do
     end
   end
 
-  # Saved memory resumes only under the guest image and agent release it
-  # was saved with.
-  defp resumable("cold", _record, _config), do: :ok
+  # Saved memory resumes only under the guest image, agent release and
+  # agent disk it was saved with.
+  defp resumable("cold", _record, _config, _agent), do: :ok
 
-  defp resumable(_mode, %{"booted" => booted}, config) when is_map(booted) do
+  defp resumable(_mode, %{"booted" => booted}, config, agent) when is_map(booted) do
     cond do
       booted["guest"] != config.guest_sha256 ->
         {:error, "this box runs another guest image, so it can't resume the environment"}
@@ -148,12 +162,27 @@ defmodule ForemanAgent.VM.Move do
         {:error, "this box runs another agent release, so it can't resume the environment"}
 
       true ->
-        :ok
+        same_agent_disk(booted, agent, "it can't resume the environment")
     end
   end
 
-  defp resumable(_mode, _record, _config),
+  defp resumable(_mode, _record, _config, _agent),
     do: {:error, "what arrived has no saved memory to resume"}
+
+  defp same_agent_disk(%{"agent_disk" => digest}, %{digest: digest}, _consequence)
+       when is_binary(digest),
+       do: :ok
+
+  defp same_agent_disk(%{"agent_disk" => digest}, _agent, consequence) when is_binary(digest),
+    do:
+      {:error,
+       "this box's agent disk isn't the same as the one the environment's VM started with, " <>
+         "so " <> consequence}
+
+  defp same_agent_disk(_booted, _agent, consequence),
+    do:
+      {:error,
+       "the environment's VM has no record of the agent disk it started with, so " <> consequence}
 
   defp place(stage, paths, record, p, config) do
     File.rm(Path.join(stage, @record))
@@ -202,7 +231,7 @@ defmodule ForemanAgent.VM.Move do
     paths = VM.paths(config, p.env_id)
 
     with {:ok, meta} <- existing(config, p.env_id),
-         :ok <- sendable(p.mode, config, p.env_id),
+         :ok <- sendable(p.mode, meta, config, p.env_id),
          {:ok, files} <- files_to_send(p.mode, meta, config),
          :ok <- VM.write_meta(config, p.env_id, Map.put(meta, "moving", p.move_id)),
          :ok <- write_record(paths, meta) do
@@ -251,6 +280,12 @@ defmodule ForemanAgent.VM.Move do
 
       true ->
         :ok
+    end
+  end
+
+  defp sendable(mode, meta, config, env_id) do
+    with :ok <- sendable(mode, config, env_id) do
+      if mode == "suspended", do: recorded_agent_disk(meta), else: :ok
     end
   end
 
@@ -373,7 +408,9 @@ defmodule ForemanAgent.VM.Move do
         files: [%{name: "data.raw"}, %{name: "root.raw", base: base}, %{name: @record}],
         mode: "live",
         extra: %{"live" => %{"migrate_socket" => Path.join(paths.dir, "migrate.sock")}},
-        on_config: &check_config(&1, want)
+        on_config: fn vm_config ->
+          with :ok <- arrived_agent_disk(paths, agent), do: check_config(vm_config, want)
+        end
       }
 
       log.("info", "Waiting for #{p.slug} to arrive running#{from(p)}\n")
@@ -395,6 +432,7 @@ defmodule ForemanAgent.VM.Move do
 
           booted = %{
             "agent" => agent.version,
+            "agent_disk" => agent.digest,
             "guest" => config.guest_sha256,
             "cpus" => spec.cpus,
             "memory_mb" => spec.memory_mb
@@ -454,6 +492,20 @@ defmodule ForemanAgent.VM.Move do
     }
   end
 
+  # The VM's record came with its disks, which are all here before Cloud
+  # Hypervisor sends the config, and before any of its memory.
+  defp arrived_agent_disk(paths, agent) do
+    path = Path.join(paths.dir, @record)
+
+    with {:ok, %{type: :regular}} <- File.lstat(path),
+         {:ok, json} <- File.read(path),
+         {:ok, %{"booted" => %{} = booted}} <- JSON.decode(json) do
+      same_agent_disk(booted, agent, "the VM can't move here with its memory")
+    else
+      _ -> same_agent_disk(%{}, agent, "the VM can't move here with its memory")
+    end
+  end
+
   defp check_config(%{"vm_config" => %{} = vm_config}, want),
     do: VM.SnapshotConfig.check(JSON.encode!(vm_config), want)
 
@@ -468,6 +520,17 @@ defmodule ForemanAgent.VM.Move do
     end
   end
 
+  # A VM started before boxes recorded its agent disk: no box can tell
+  # whether its own is the same.
+  defp recorded_agent_disk(%{"booted" => %{"agent_disk" => digest}}) when is_binary(digest),
+    do: :ok
+
+  defp recorded_agent_disk(_meta),
+    do:
+      {:error,
+       "the environment's VM started before its box recorded which agent disk it uses, so it " <>
+         "can't move with its memory until it's stopped and started"}
+
   defp live_out(p, log, ctx) do
     config = ctx.config
     paths = VM.paths(config, p.env_id)
@@ -479,6 +542,7 @@ defmodule ForemanAgent.VM.Move do
              do: :ok,
              else: {:error, "the environment's VM isn't running"}
            ),
+         :ok <- recorded_agent_disk(meta),
          :ok <- VM.write_meta(config, p.env_id, Map.put(meta, "moving", p.move_id)),
          :ok <- write_record(paths, meta) do
       guest = get_in(meta, ["booted", "guest"]) || meta["guest"]

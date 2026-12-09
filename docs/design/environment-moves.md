@@ -58,7 +58,7 @@ Each VM has three disks:
 - `data.raw`: Docker's data, the clone, Tailscale state and the guest agent's state.
 - The agent disk: read-only, and the same file for every VM running that agent version.
 
-The destination already has the agent disk and the pristine guest image when it runs the same agent version. It needs `root.raw` and `data.raw` to match what the paused VM last wrote.
+The destination already has the agent disk and the pristine guest image when it runs the same agent version. (That was wrong as first built: each box made its own agent disk with `mkfs.ext4`, which gives every image a random filesystem id and hash seed, so the same version meant different bytes on each box. A VM moved live in 0.9.x ran on its new box's disk under the filesystem it had cached from the old one, and failed six days later once its cache was evicted. [architecture.md](../architecture.md#moving-between-boxes) describes the fix.) It needs `root.raw` and `data.raw` to match what the paused VM last wrote.
 
 Proposed approach: copy before the switch, then sync whatever changed in the pause.
 

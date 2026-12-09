@@ -33,6 +33,7 @@ defmodule E2EMoves do
     IO.puts(
       "ENV #{env.slug} id=#{env.id} box=#{env.box.name} preferred=#{env.preferred_box && env.preferred_box.name} " <>
         "observed=#{env.observed_state} desired=#{env.desired_state} return=#{env.return_home} slot=#{env.net_slot} " <>
+        "disk=#{env.observed_agent_disk} " <>
         "move=#{move && move.state} mode=#{move && move.mode} error=#{inspect(move && move.error)} " <>
         "msg=#{inspect(env.status_message)}"
     )

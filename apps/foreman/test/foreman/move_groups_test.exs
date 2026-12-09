@@ -17,7 +17,8 @@ defmodule Foreman.MoveGroupsTest do
     "cpu_flags" => String.duplicate("a", 64),
     "kernel" => "6.12.118+deb13-amd64",
     "guest" => String.duplicate("b", 64),
-    "pool" => "10.250"
+    "pool" => "10.250",
+    "agent_disk" => String.duplicate("d", 64)
   }
 
   defp box(move, attrs \\ []),
@@ -31,7 +32,7 @@ defmodule Foreman.MoveGroupsTest do
       assert Boxes.move_kind(a, b) == :live
     end
 
-    test "another CPU, kernel, guest image or pool is another group" do
+    test "another CPU, kernel, guest image, pool or agent disk is another group" do
       a = box(@move)
 
       for {key, value} <- [
@@ -39,12 +40,25 @@ defmodule Foreman.MoveGroupsTest do
             {"cpu_flags", String.duplicate("f", 64)},
             {"kernel", "6.8.0-60-generic"},
             {"guest", String.duplicate("e", 64)},
-            {"pool", "10.251"}
+            {"pool", "10.251"},
+            # The same release, made into a disk on a box with another e2fsprogs.
+            {"agent_disk", String.duplicate("9", 64)}
           ] do
         b = box(Map.put(@move, key, value))
         refute Boxes.move_group(a) == Boxes.move_group(b), key
         assert Boxes.move_kind(a, b) == :cold, key
       end
+    end
+
+    # Protocol 14. A box that doesn't say made its agent disk its own way:
+    # a VM moving with its memory there would find another filesystem
+    # under the one it has cached.
+    test "a box that doesn't say its agent disk is in no group" do
+      a = box(@move)
+      b = box(Map.delete(@move, "agent_disk"))
+      assert Boxes.move_group(b) == nil
+      assert Boxes.move_kind(a, b) == :cold
+      assert Boxes.move_kind(b, a) == :cold
     end
 
     test "so is another agent release" do
@@ -238,6 +252,54 @@ defmodule Foreman.MoveGroupsTest do
       environment_fixture(user: ctx.user, net_slot: 0)
       env = environment_fixture(user: ctx.user, box: ctx.box, observed_net_slot: 0)
       assert NetSlots.ensure!(env).net_slot == 1
+    end
+  end
+
+  # Protocol 14: the agent disk a VM booted with, which a box it moves to
+  # with its memory has to have, byte for byte.
+  describe "the agent disk a box says a VM booted with" do
+    setup do
+      user = user_fixture()
+      %{user: user, box: box(@move, owner_user_id: user.id, protocol_version: 14)}
+    end
+
+    defp booted(env, digest, state \\ "running") do
+      entry = %{env_id: env.id, slug: env.slug, state: state, containers: []}
+      if digest, do: Map.put(entry, :agent_disk, digest), else: entry
+    end
+
+    defp inventory(box, entries), do: :ok = Environments.reconcile_inventory(box.id, entries)
+
+    test "is recorded", ctx do
+      env = environment_fixture(user: ctx.user, box: ctx.box)
+      inventory(ctx.box, [booted(env, String.duplicate("d", 64))])
+      assert Repo.reload!(env).observed_agent_disk == String.duplicate("d", 64)
+    end
+
+    test "is forgotten when the box says none, as for a stopped VM", ctx do
+      env =
+        environment_fixture(
+          user: ctx.user,
+          box: ctx.box,
+          observed_agent_disk: String.duplicate("d", 64)
+        )
+
+      inventory(ctx.box, [booted(env, nil, "stopped")])
+      assert Repo.reload!(env).observed_agent_disk == nil
+    end
+
+    test "is forgotten by a box too old to say", ctx do
+      old = box(@move, owner_user_id: ctx.user.id, protocol_version: 13)
+
+      env =
+        environment_fixture(
+          user: ctx.user,
+          box: old,
+          observed_agent_disk: String.duplicate("d", 64)
+        )
+
+      inventory(old, [booted(env, nil)])
+      assert Repo.reload!(env).observed_agent_disk == nil
     end
   end
 end

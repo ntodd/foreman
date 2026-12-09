@@ -36,7 +36,7 @@ defmodule Foreman.Boxes do
   the pool. Nil for a box that hasn't said.
   """
   def move_group(%Box{move: %{"cpu" => _} = move, agent_version: agent}) do
-    key = [agent | Enum.map(~w(cpu cpu_flags kernel guest pool), &move[&1])]
+    key = [agent | Enum.map(~w(cpu cpu_flags kernel guest pool agent_disk), &move[&1])]
     if Enum.all?(key, &is_binary/1), do: :erlang.phash2(key, 4_294_967_296)
   end
 

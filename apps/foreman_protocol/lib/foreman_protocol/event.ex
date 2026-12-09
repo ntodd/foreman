@@ -58,6 +58,8 @@ defmodule ForemanProtocol.Event do
       environments: {{:map_of, :uuid, {:list, :string}}, required: true}
     ],
     # Protocol 13: `net_slot`, the address slot the VM holds on this box.
+    # Protocol 14: `agent_disk`, the SHA-256 of the agent disk the VM
+    # booted with, for a VM that's running or suspended.
     "box.inventory" => [
       environments:
         {{:list,
@@ -72,6 +74,7 @@ defmodule ForemanProtocol.Event do
            reason: {{:enum, @reasons}, []},
            detail: {:string, []},
            net_slot: {:net_slot, []},
+           agent_disk: {:sha256, []},
            containers: {{:list, @container}, default: []}}}, required: true}
     ],
     # The box's firewall, when it changes between joins (see the join's

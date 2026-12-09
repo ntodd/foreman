@@ -20,8 +20,9 @@ defmodule ForemanAgent.VM do
   so it outlives the agent's restarts and updates.
   """
 
-  alias ForemanAgent.{Config, SafeFS}
+  alias ForemanAgent.{Config, Identity, SafeFS}
   alias ForemanAgent.Runner.Local
+  alias ForemanAgent.VM.Image
   alias ForemanProtocol.Schema
 
   @uuid ~r/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/
@@ -194,8 +195,18 @@ defmodule ForemanAgent.VM do
 
   def boot_size(_record), do: nil
 
+  @doc """
+  Whether a VM that booted with `booted` can carry on with its memory on
+  this box: the same guest image, the same agent release, and the same
+  agent disk byte for byte. The guest has the agent disk's filesystem
+  cached, and reads whatever it doesn't have from the disk it's given; a
+  disk made separately, even from the same release, is a different
+  filesystem to it.
+  """
   def snapshot_compatible?(booted, config) do
-    booted["guest"] == config.guest_sha256 and booted["agent"] == ForemanAgent.Identity.version()
+    booted["guest"] == config.guest_sha256 and booted["agent"] == Identity.version() and
+      is_binary(booted["agent_disk"]) and
+      booted["agent_disk"] == Image.current_agent_disk_digest(config)
   end
 
   def resume_size(%{"booted" => booted} = record, config) do

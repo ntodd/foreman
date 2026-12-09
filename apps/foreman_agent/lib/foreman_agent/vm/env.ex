@@ -495,6 +495,7 @@ defmodule ForemanAgent.VM.Env do
          memory_mb: size.memory_mb,
          guest: guest.digest,
          agent_version: agent.version,
+         agent_disk: agent.digest,
          # Protocol 11: the address slot the control plane gave it.
          net_slot: Map.get(p, :net_slot)
        }}
@@ -775,6 +776,7 @@ defmodule ForemanAgent.VM.Env do
       with {:ok, meta} <- VM.read_meta(ctx.config, env_id) do
         booted = %{
           "agent" => spec.agent_version,
+          "agent_disk" => spec.agent_disk,
           "guest" => spec.guest,
           "cpus" => spec.cpus,
           "memory_mb" => spec.memory_mb

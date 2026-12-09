@@ -11,7 +11,8 @@ defmodule ForemanWeb.BoxDrainLiveTest do
     "cpu_flags" => String.duplicate("a", 64),
     "kernel" => "6.12.118",
     "guest" => String.duplicate("b", 64),
-    "pool" => "10.250"
+    "pool" => "10.250",
+    "agent_disk" => String.duplicate("d", 64)
   }
 
   setup :register_and_log_in_admin
