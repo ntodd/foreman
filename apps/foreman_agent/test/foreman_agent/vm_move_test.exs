@@ -49,6 +49,13 @@ defmodule ForemanAgent.VMMoveTest do
       root = Path.join(dir, name)
       File.mkdir_p!(Path.join([root, "guest", sha]))
       File.write!(Path.join([root, "guest", sha, "root.raw"]), "pristine root")
+      # The agent disk this box made from the agent's release.
+      File.mkdir_p!(Path.join(root, "agent-disks"))
+
+      File.write!(
+        Path.join([root, "agent-disks", "#{ForemanAgent.Identity.version()}.img"]),
+        "disk"
+      )
 
       %{
         saved
@@ -88,12 +95,15 @@ defmodule ForemanAgent.VMMoveTest do
     File.write!(paths.data, "the environment's data")
     File.write!(paths.root, "root, as the guest left it")
 
-    booted = %{
-      "agent" => ForemanAgent.Identity.version(),
-      "guest" => config.guest_sha256,
-      "cpus" => 2,
-      "memory_mb" => 4096
-    }
+    booted =
+      %{
+        "agent" => ForemanAgent.Identity.version(),
+        "agent_disk" => Keyword.get(opts, :agent_disk, sha256("disk")),
+        "guest" => config.guest_sha256,
+        "cpus" => 2,
+        "memory_mb" => 4096
+      }
+      |> Map.reject(fn {_key, value} -> is_nil(value) end)
 
     VM.write_meta(config, @env, %{
       "slug" => "hello-1",
@@ -112,6 +122,16 @@ defmodule ForemanAgent.VMMoveTest do
     end
 
     paths
+  end
+
+  defp sha256(data), do: Base.encode16(:crypto.hash(:sha256, data), case: :lower)
+
+  # Another build of the same release, as a box that made its own would have.
+  defp other_agent_disk(config) do
+    File.write!(
+      Path.join(config.agent_disks, "#{ForemanAgent.Identity.version()}.img"),
+      "another build of the same release"
+    )
   end
 
   defp payload(mode, extra \\ %{}) do
@@ -286,19 +306,33 @@ defmodule ForemanAgent.VMMoveTest do
       assert message =~ "guest image"
       refute File.exists?(VM.paths(to, @env).dir)
     end
+
+    # The guest has the agent disk's filesystem cached: on other bytes, even
+    # from the same release, its reads fail their checksums or get the
+    # wrong file.
+    test "a box with another agent disk can't resume it", ctx do
+      vm(ctx.from, suspended: true)
+      other_agent_disk(ctx.to)
+
+      assert {{:ok, _}, {:error, message}} = move(ctx, "suspended", %{net_slot: 3})
+      assert message =~ "agent disk"
+      refute File.exists?(VM.paths(ctx.to, @env).dir)
+    end
+
+    test "one with no record of its agent disk isn't sent with its memory", ctx do
+      vm(ctx.from, suspended: true, agent_disk: nil)
+
+      assert {:error, message} =
+               Move.move_out(payload("suspended", %{to: "a:1"}), ctx.from_ctx.log, ctx.from_ctx)
+
+      assert message =~ "stopped and started"
+      assert {:ok, meta} = VM.read_meta(ctx.from, @env)
+      refute Map.has_key?(meta, "moving")
+    end
   end
 
   describe "live" do
     setup ctx do
-      for config <- [ctx.from, ctx.to] do
-        File.mkdir_p!(config.agent_disks)
-
-        File.write!(
-          Path.join(config.agent_disks, "#{ForemanAgent.Identity.version()}.img"),
-          "disk"
-        )
-      end
-
       vm(ctx.from)
       source = ForemanAgent.VMMoveTest.SourceMachine
       :persistent_term.put({source, :running}, true)
@@ -368,8 +402,37 @@ defmodule ForemanAgent.VMMoveTest do
       assert_received {:source, :kill, @env}
       assert File.read!(VM.paths(ctx.to, @env).data) == "the environment's data"
 
-      assert {:ok, %{"arrived_by" => @move, "booted" => %{"cpus" => 2}}} =
+      digest = sha256("disk")
+
+      assert {:ok, %{"arrived_by" => @move, "booted" => %{"cpus" => 2, "agent_disk" => ^digest}}} =
                VM.read_meta(ctx.to, @env)
+    end
+
+    test "a VM that started with another agent disk is turned away before its memory goes",
+         ctx do
+      other_agent_disk(ctx.to)
+      FakeTransfer.next_config(vm_config(ctx.to, 300))
+
+      assert {{:error, sent}, {:error, arrived}} =
+               move(ctx, "live", %{net_slot: 300, limits: %{cpus: 2, memory_mb: 4096}})
+
+      assert arrived =~ "agent disk"
+      assert sent =~ "agent disk"
+      refute_received {:source, :kill, @env}
+      refute File.exists?(VM.paths(ctx.to, @env).dir)
+      assert {:ok, meta} = VM.read_meta(ctx.from, @env)
+      refute Map.has_key?(meta, "moving")
+    end
+
+    test "a VM with no record of its agent disk isn't sent with its memory", ctx do
+      vm(ctx.from, agent_disk: nil)
+
+      assert {:error, message} =
+               Move.move_out(payload("live", %{to: "a:1"}), ctx.from_ctx.log, ctx.from_ctx)
+
+      assert message =~ "stopped and started"
+      assert {:ok, meta} = VM.read_meta(ctx.from, @env)
+      refute Map.has_key?(meta, "moving")
     end
 
     test "a config that names anything but its own files is turned away", ctx do

@@ -69,7 +69,9 @@ defmodule ForemanAgent.VM.Status do
   defp state_entry(env_id, slug, record, base, config, machine) do
     case machine.inventory_state(env_id, config) do
       :running ->
-        with_size(guest_entry(env_id, slug, base, config), VM.boot_size(record))
+        guest_entry(env_id, slug, base, config)
+        |> with_size(VM.boot_size(record))
+        |> with_agent_disk(record)
 
       :unknown ->
         Map.merge(base, %{state: "partial", reason: "vm_unknown"})
@@ -78,14 +80,26 @@ defmodule ForemanAgent.VM.Status do
         Map.merge(base, %{state: "stopped", oom_killed_at: at})
 
       :stopped ->
-        if VM.suspended?(config, env_id),
-          do: with_size(Map.put(base, :state, "suspended"), VM.resume_size(record, config)),
-          else: Map.put(base, :state, "stopped")
+        if VM.suspended?(config, env_id) do
+          Map.put(base, :state, "suspended")
+          |> with_size(VM.resume_size(record, config))
+          |> with_agent_disk(record)
+        else
+          Map.put(base, :state, "stopped")
+        end
     end
   end
 
   defp with_size(entry, nil), do: entry
   defp with_size(entry, size), do: Map.put(entry, :vm_size, size)
+
+  # Protocol 14: the agent disk a running or suspended VM booted with,
+  # which a box it moves to with its memory has to have too.
+  defp with_agent_disk(entry, %{"booted" => %{"agent_disk" => digest}})
+       when is_binary(digest),
+       do: Map.put(entry, :agent_disk, digest)
+
+  defp with_agent_disk(entry, _record), do: entry
 
   defp guest_entry(env_id, slug, base, config) do
     case Link.query(Links.get(env_id, config), "inventory", @query_timeout) do
@@ -247,9 +261,16 @@ defmodule ForemanAgent.VM.Status do
       ctx
     )
 
+    # A VM keeps the agent disk it booted with until it's next stopped,
+    # whatever release its record names since.
+    booted_agents = for %{"booted" => %{"agent" => agent}} <- metas, do: agent
+
     prune(
       config.agent_disks,
-      MapSet.new([Identity.version() | Enum.map(metas, & &1["agent"])], &"#{&1}.img"),
+      MapSet.new(
+        [Identity.version() | Enum.map(metas, & &1["agent"])] ++ booted_agents,
+        &"#{&1}.img"
+      ),
       ctx
     )
 

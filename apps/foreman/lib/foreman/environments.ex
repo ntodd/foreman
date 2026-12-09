@@ -1533,6 +1533,7 @@ defmodule Foreman.Environments do
     observed = if inv, do: inv.state, else: "missing"
     Agents.LifecycleState.record(env.box_id, env.id, observed)
     observe_slot(env, inv)
+    env = observe_agent_disk(env, inv)
 
     size =
       if inv && inv[:vm_size],
@@ -1560,6 +1561,38 @@ defmodule Foreman.Environments do
        do: NetSlots.observe(env, inv && inv[:net_slot])
 
   defp observe_slot(_env, _inv), do: :ok
+
+  # Protocol 14: the agent disk a running or suspended VM booted with. A
+  # box that says the VM is running, suspended or stopped without naming
+  # one (an older box, a VM started before boxes recorded it, or a VM
+  # that isn't running) leaves none, and the VM moves without its memory.
+  # A report that leaves the VM out, or couldn't see into it, changes
+  # nothing. It's written only while the environment is still on the box
+  # that sent it: a move's commit changes its box in one transaction, and
+  # the box it left can't speak for its VM after that.
+  @doc false
+  def observe_agent_disk(%Environment{} = env, inv) do
+    case observed_agent_disk(inv) do
+      {:ok, digest} when digest != env.observed_agent_disk ->
+        {count, _} =
+          Repo.update_all(
+            from(e in Environment, where: e.id == ^env.id and e.box_id == ^env.box_id),
+            set: [observed_agent_disk: digest]
+          )
+
+        if count == 1, do: %{env | observed_agent_disk: digest}, else: env
+
+      _ ->
+        env
+    end
+  end
+
+  defp observed_agent_disk(%{agent_disk: digest}) when is_binary(digest), do: {:ok, digest}
+
+  defp observed_agent_disk(%{state: state}) when state in ["running", "suspended", "stopped"],
+    do: {:ok, nil}
+
+  defp observed_agent_disk(_inv), do: :unknown
 
   def orphans(box_id), do: :persistent_term.get({__MODULE__, :orphans, box_id}, [])
 

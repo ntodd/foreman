@@ -94,16 +94,19 @@ defmodule ForemanAgent.VM.Image do
   defp download(_url, _dest), do: {:error, "the guest image's URL has to be https:// or file://"}
 
   defp check_digest(path, digest) do
-    actual =
-      path
-      |> File.stream!(1_048_576)
-      |> Enum.reduce(:crypto.hash_init(:sha256), &:crypto.hash_update(&2, &1))
-      |> :crypto.hash_final()
-      |> Base.encode16(case: :lower)
+    actual = file_sha256(path)
 
     if actual == digest,
       do: :ok,
       else: {:error, "the guest image doesn't match its SHA-256 (got #{actual})"}
+  end
+
+  defp file_sha256(path) do
+    path
+    |> File.stream!(1_048_576)
+    |> Enum.reduce(:crypto.hash_init(:sha256), &:crypto.hash_update(&2, &1))
+    |> :crypto.hash_final()
+    |> Base.encode16(case: :lower)
   end
 
   # Only the three files the image is made of, and only as plain files.
@@ -191,11 +194,24 @@ defmodule ForemanAgent.VM.Image do
   end
 
   @doc """
-  Makes sure this agent's release is on an agent disk; returns its version
-  and path. Only an agent running from a release has one to give.
+  Makes sure this agent's release is on an agent disk; returns its version,
+  path and SHA-256. Only an agent running from a release has one to give.
+
+  A VM that moves to another box with its memory keeps the agent disk it
+  mounted: its kernel has that filesystem's superblock, inodes and
+  directories cached, and reads whatever it doesn't have from the disk
+  the other box gives it. So every box has to make the same bytes for a
+  release. `mkfs.ext4` picks a random filesystem id and hash seed and
+  copies the files' times, so the disk is made from a copy of the release
+  with every time set to the same moment, with a filesystem id and hash
+  seed made from the version. Two boxes on the same e2fsprogs, 1.47.1 or
+  later, then make the same image; the SHA-256 says whether they did.
+  Older ones copy each file's ctime, which only the clock sets, so their
+  disks never match and their VMs move cold.
   """
   @spec ensure_agent_disk(Config.t(), module(), (String.t(), String.t() -> any())) ::
-          {:ok, %{version: String.t(), path: Path.t()}} | {:error, String.t()}
+          {:ok, %{version: String.t(), path: Path.t(), digest: String.t()}}
+          | {:error, String.t()}
   def ensure_agent_disk(config, runner, log, release_dir \\ :code.root_dir()) do
     version = Identity.version()
     path = Path.join(config.agent_disks, "#{version}.img")
@@ -203,7 +219,7 @@ defmodule ForemanAgent.VM.Image do
 
     cond do
       File.regular?(path) ->
-        {:ok, %{version: version, path: path}}
+        made(version, path)
 
       not File.exists?(Path.join(release_dir, "bin/foreman_agent")) ->
         {:error, "environment VMs need the agent to run from its release"}
@@ -211,33 +227,138 @@ defmodule ForemanAgent.VM.Image do
       true ->
         :global.trans({{__MODULE__, :agent_disk}, self()}, fn ->
           if File.regular?(path),
-            do: {:ok, %{version: version, path: path}},
+            do: made(version, path),
             else: make_agent_disk(config, runner, release_dir, version, path, log)
         end)
     end
   end
 
-  defp make_agent_disk(config, runner, release_dir, version, path, log) do
-    File.mkdir_p!(config.agent_disks)
-    # A dot-name, which box.gc leaves alone while it's being made.
-    tmp = Path.join(Path.dirname(path), "." <> Path.basename(path) <> ".tmp")
-    _ = File.rm(tmp)
-    size_mb = div(tree_size(release_dir) * 13, 10 * 1_048_576) + 64
-    log.("info", "Making the agent disk for #{version}\n")
+  defp made(version, path) do
+    case agent_disk_digest(path) do
+      {:ok, digest} -> {:ok, %{version: version, path: path, digest: digest}}
+      {:error, reason} -> {:error, "couldn't read the agent disk: #{inspect(reason)}"}
+    end
+  end
 
-    args = ["-q", "-F", "-L", "fm-agent", "-d", release_dir, tmp, "#{size_mb}M"]
+  @doc """
+  The SHA-256 of the agent disk for this agent's release, or nil when the
+  box hasn't made it.
+  """
+  @spec current_agent_disk_digest(Config.t()) :: String.t() | nil
+  def current_agent_disk_digest(config) do
+    case agent_disk_digest(Path.join(config.agent_disks, "#{Identity.version()}.img")) do
+      {:ok, digest} -> digest
+      {:error, _} -> nil
+    end
+  end
 
-    case runner.run("mkfs.ext4", args, timeout: 120_000) do
-      {:ok, %{status: 0}} ->
-        File.rename!(tmp, path)
-        {:ok, %{version: version, path: path}}
+  # Hashed once per file: a disk put in its place since (a new inode) is
+  # hashed again.
+  defp agent_disk_digest(path) do
+    case File.stat(path, time: :posix) do
+      {:ok, %File.Stat{type: :regular} = stat} ->
+        key = {stat.inode, stat.size, stat.mtime, stat.ctime}
 
-      {:ok, %{output: output}} ->
-        _ = File.rm(tmp)
-        {:error, "couldn't make the agent disk: #{String.slice(output, -500, 500)}"}
+        case :persistent_term.get({__MODULE__, :digest, path}, nil) do
+          {^key, digest} ->
+            {:ok, digest}
+
+          _ ->
+            hash_and_keep(path, key)
+        end
+
+      {:ok, %File.Stat{}} ->
+        {:error, :not_a_file}
 
       {:error, reason} ->
-        {:error, "couldn't make the agent disk: #{inspect(reason)}"}
+        {:error, reason}
+    end
+  end
+
+  defp hash_and_keep(path, key) do
+    digest = file_sha256(path)
+    :persistent_term.put({__MODULE__, :digest, path}, {key, digest})
+    {:ok, digest}
+  rescue
+    e in File.Error -> {:error, e.reason}
+  end
+
+  # The time every file on an agent disk has, and the filesystem's own.
+  @agent_disk_epoch 946_684_800
+
+  @doc """
+  The filesystem id (and hash seed) of a release's agent disk: a UUID made
+  from the version, the same on every box.
+  """
+  @spec filesystem_id(String.t()) :: String.t()
+  def filesystem_id(version) do
+    <<a::32, b::16, _::4, c::12, _::2, d::14, e::48, _::binary>> =
+      :crypto.hash(:sha256, "foreman agent disk " <> version)
+
+    [
+      pad(a, 8),
+      pad(b, 4),
+      "4" <> pad(c, 3),
+      pad(0x8000 + d, 4),
+      pad(e, 12)
+    ]
+    |> Enum.join("-")
+  end
+
+  defp pad(n, width),
+    do: n |> Integer.to_string(16) |> String.downcase() |> String.pad_leading(width, "0")
+
+  defp make_agent_disk(config, runner, release_dir, version, path, log) do
+    File.mkdir_p!(config.agent_disks)
+    # Dot-names, which box.gc leaves alone while they're being made, as
+    # long as their own times are recent: the copy's times are set inside.
+    tmp = Path.join(Path.dirname(path), "." <> Path.basename(path) <> ".tmp")
+    stage = Path.join(Path.dirname(path), "." <> Path.basename(path) <> ".src")
+    copy = Path.join(stage, "release")
+    _ = File.rm(tmp)
+    _ = File.rm_rf(stage)
+    size_mb = div(tree_size(release_dir) * 13, 10 * 1_048_576) + 64
+    id = filesystem_id(version)
+    epoch = Integer.to_string(@agent_disk_epoch)
+    log.("info", "Making the agent disk for #{version}\n")
+
+    args =
+      ["-q", "-F", "-L", "fm-agent", "-U", id, "-E", "hash_seed=#{id},root_owner=0:0"] ++
+        ["-d", copy, tmp, "#{size_mb}M"]
+
+    # e2fsprogs 1.47.1 and later set every time to SOURCE_DATE_EPOCH;
+    # older ones copy the files' times, which the copy has fixed, and take
+    # the filesystem's own from E2FSPROGS_FAKE_TIME.
+    env = %{"SOURCE_DATE_EPOCH" => epoch, "E2FSPROGS_FAKE_TIME" => epoch}
+
+    try do
+      with :ok <- File.mkdir_p(stage),
+           :ok <- run(runner, "cp", ["-a", release_dir, copy], 120_000),
+           :ok <-
+             run(
+               runner,
+               "find",
+               [copy, "-exec", "touch", "-h", "-d", "@" <> epoch, "{}", "+"],
+               120_000
+             ),
+           :ok <- run(runner, "mkfs.ext4", args, 120_000, env: env) do
+        File.rename!(tmp, path)
+        made(version, path)
+      else
+        {:error, message} ->
+          _ = File.rm(tmp)
+          {:error, "couldn't make the agent disk: #{message}"}
+      end
+    after
+      File.rm_rf(stage)
+    end
+  end
+
+  defp run(runner, command, args, timeout, opts \\ []) do
+    case runner.run(command, args, [timeout: timeout] ++ opts) do
+      {:ok, %{status: 0}} -> :ok
+      {:ok, %{output: output}} -> {:error, String.slice(output, -500, 500)}
+      {:error, reason} -> {:error, inspect(reason)}
     end
   end
 

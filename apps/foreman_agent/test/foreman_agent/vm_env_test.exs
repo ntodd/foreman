@@ -194,7 +194,15 @@ defmodule ForemanAgent.VMEnvTest do
       paths = VM.paths(ctx.config, @env)
       assert File.read!(paths.root) == "root disk"
       assert File.stat!(paths.data).size == ctx.config.vm_disk_gb * 1024 * 1024 * 1024
-      assert {:ok, %{"slug" => "hello-1", "guest" => ^sha}} = VM.read_meta(ctx.config, @env)
+
+      assert {:ok, %{"slug" => "hello-1", "guest" => ^sha} = meta} =
+               VM.read_meta(ctx.config, @env)
+
+      # Which agent disk it booted with, byte for byte: a VM moves with its
+      # memory only to a box with the same one.
+      assert meta["booted"]["agent_disk"] == sha256("disk")
+      digest = sha256("disk")
+      assert {:ok, [%{agent_disk: ^digest}]} = Status.inventory(ctx.config)
 
       # The box keeps the secrets too, for the next boot.
       secret = Path.join([ctx.config.secrets_root, @env, "secrets.env"])
@@ -399,6 +407,19 @@ defmodule ForemanAgent.VMEnvTest do
     assert File.read!(path) == "original"
   end
 
+  # Cloud Hypervisor may be running the new boot before the agent hears
+  # from its guest; until then, the old boot's record would name the wrong
+  # agent disk.
+  test "a boot that doesn't come up leaves no record of what the VM booted with", ctx do
+    {:ok, _} = run(create(), ctx)
+    {:ok, _} = run(command("env.stop"), ctx)
+    FakeMachine.reconfigure(boot: {:error, "the VM wouldn't start"})
+
+    assert {:error, _} = run(command("env.start"), ctx)
+    assert {:ok, meta} = VM.read_meta(ctx.config, @env)
+    refute Map.has_key?(meta, "booted")
+  end
+
   test "a legacy VM gets its allocation from the start command", ctx do
     {:ok, _} = run(create(), ctx)
     {:ok, _} = run(command("env.stop"), ctx)
@@ -470,6 +491,14 @@ defmodule ForemanAgent.VMEnvTest do
       VM.write_meta(ctx.config, @env, Map.delete(meta, "booted"))
 
       assert {:ok, _} = run(rebuild(), ctx)
+      assert_received {:machine, :power_off, @env}
+      assert_received {:machine, {:boot, _}, @env}
+    end
+
+    test "does the same for an agent disk the box has replaced", ctx do
+      booted_with(ctx, "agent_disk", String.duplicate("0", 64))
+
+      assert {:ok, %{"ran" => "env.rebuild"}} = run(rebuild(), ctx)
       assert_received {:machine, :power_off, @env}
       assert_received {:machine, {:boot, _}, @env}
     end
@@ -814,6 +843,49 @@ defmodule ForemanAgent.VMEnvTest do
       refute_received {:machine, {:restore, _}, @env}
       assert_received {:machine, {:boot, _}, @env}
       refute VM.suspended?(ctx.config, @env)
+    end
+
+    # A snapshot holds the guest's cached view of the agent disk: restored
+    # over other bytes, its reads of anything it no longer has cached fail
+    # their checksums, or return the wrong file.
+    test "one with no record of what it booted with isn't resumed", ctx do
+      {:ok, _} = run(command("env.suspend"), ctx)
+      File.rm!(VM.paths(ctx.config, @env).meta)
+      flush()
+
+      assert {:ok, _} =
+               run(
+                 command("env.rebuild", %{
+                   repo: "acme/hello",
+                   clone_url: "https://github.com/acme/hello.git",
+                   branch: "main"
+                 }),
+                 ctx
+               )
+
+      refute_received {:machine, {:restore, _}, @env}
+      assert_received {:machine, {:boot, _}, @env}
+    end
+
+    test "an agent disk replaced since the suspend starts the environment afresh", ctx do
+      {:ok, _} = run(command("env.suspend"), ctx)
+      disk = Path.join(ctx.config.agent_disks, "#{ForemanAgent.Identity.version()}.img")
+      File.write!(disk <> ".new", "another build of the same release")
+      File.rename!(disk <> ".new", disk)
+      assert {:ok, [%{state: "suspended"} = entry]} = Status.inventory(ctx.config)
+      refute Map.has_key?(entry, :vm_size)
+      flush()
+
+      assert {:ok, result} = run(command("env.start"), ctx)
+      refute Map.has_key?(result, "resumed")
+      refute_received {:machine, {:restore, _}, @env}
+      assert_received {:machine, {:boot, _}, @env}
+    end
+
+    test "a suspended VM says the agent disk it booted with", ctx do
+      {:ok, _} = run(command("env.suspend"), ctx)
+      digest = sha256("disk")
+      assert {:ok, [%{state: "suspended", agent_disk: ^digest}]} = Status.inventory(ctx.config)
     end
 
     test "a resume is the size it was suspended at, whatever the command asks", ctx do
@@ -1324,6 +1396,19 @@ defmodule ForemanAgent.VMEnvTest do
       assert File.stat!(serial).size == 17 * 1024 * 1024
     end
 
+    # A pull and rebuild after the box was updated leaves the VM running on
+    # the agent disk it booted with, while its record names the box's new
+    # release.
+    test "gc keeps the agent disk a VM booted with", ctx do
+      old = Path.join(ctx.config.agent_disks, "0.0.1.img")
+      File.write!(old, "an older release's disk")
+      {:ok, meta} = VM.read_meta(ctx.config, @env)
+      VM.write_meta(ctx.config, @env, put_in(meta, ["booted", "agent"], "0.0.1"))
+
+      assert {:ok, _} = Status.gc(ctx.ctx)
+      assert File.exists?(old)
+    end
+
     test "gc removes what an interrupted download or build left, and keeps what's in use", ctx do
       stale = Path.join(ctx.config.guest_root, ".abc.123")
       fresh = Path.join(ctx.config.guest_root, ".def.456")
@@ -1717,6 +1802,8 @@ defmodule ForemanAgent.VMEnvTest do
              memory_mb: 8192
            }
   end
+
+  defp sha256(data), do: Base.encode16(:crypto.hash(:sha256, data), case: :lower)
 
   defp flush do
     receive do

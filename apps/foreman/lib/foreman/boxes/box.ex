@@ -48,7 +48,8 @@ defmodule Foreman.Boxes.Box do
     field :drain, :map
     # Protocol 11 (string keys): address and port moves come in on, and
     # cpu, cpu_flags, kernel, guest and pool, which a VM moving with its
-    # memory has to match. See Foreman.Boxes.move_group/1.
+    # memory has to match; protocol 14 adds agent_disk, the SHA-256 of the
+    # box's agent disk. See Foreman.Boxes.move_group/1.
     field :move, :map
     # Protocol 6: whether it can run environment VMs (string keys: ready,
     # reason, nested, reflink).

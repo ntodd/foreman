@@ -5,13 +5,15 @@ defmodule ForemanAgent.VM.Machine do
   through the root helper); tests use one that runs a guest agent in the
   test's own VM.
 
-  `spec` is `%{cpus, memory_mb, guest, agent_version}`: the size, the
-  guest image's SHA-256 and the agent release on the agent disk.
+  `spec` is `%{cpus, memory_mb, guest, agent_version, agent_disk}`: the
+  size, the guest image's SHA-256, the agent release on the agent disk
+  and the agent disk's SHA-256.
   """
 
   alias ForemanAgent.Config
 
   @type spec :: %{
+          optional(:agent_disk) => String.t(),
           cpus: pos_integer(),
           memory_mb: pos_integer(),
           guest: String.t(),

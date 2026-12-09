@@ -11,7 +11,8 @@ defmodule ForemanWeb.EnvironmentMoveTest do
     "cpu_flags" => String.duplicate("a", 64),
     "kernel" => "6.12.118",
     "guest" => String.duplicate("b", 64),
-    "pool" => "10.250"
+    "pool" => "10.250",
+    "agent_disk" => String.duplicate("d", 64)
   }
 
   setup :register_and_log_in_admin
@@ -42,7 +43,8 @@ defmodule ForemanWeb.EnvironmentMoveTest do
         box: home,
         desired_state: "suspended",
         observed_state: "suspended",
-        observed_net_slot: 3
+        observed_net_slot: 3,
+        observed_agent_disk: String.duplicate("d", 64)
       )
 
     %{home: home, spare: spare, intel: intel, env: env}

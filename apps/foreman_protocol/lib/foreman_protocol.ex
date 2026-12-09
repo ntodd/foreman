@@ -35,7 +35,11 @@ defmodule ForemanProtocol do
   # 13: inventory says which address slot each VM holds on the box
   # (`net_slot`), so the control plane knows the ones VMs picked for
   # themselves before it gave slots out.
-  @version 13
+  # 14: the join reports the SHA-256 of the box's agent disk
+  # (`move.agent_disk`), and inventory the one each VM booted with
+  # (`agent_disk`). A VM that moves with its memory keeps the agent disk
+  # it mounted, so it only goes to a box whose disk has the same bytes.
+  @version 14
 
   # Usually the protocol before this one is accepted too. Protocol 5
   # agents run environments on the box's shared Docker, which protocol 6
@@ -84,7 +88,8 @@ defmodule ForemanProtocol do
     # Protocol 11. Where environments moving to this box come in (its
     # tailnet address, absent when it has none), and what a VM moving with
     # its memory needs to match here: the CPU, a digest of its feature
-    # flags, the kernel, the guest image and the address pool.
+    # flags, the kernel, the guest image and the address pool. Protocol
+    # 14: the SHA-256 of the box's agent disk.
     move:
       {{:object,
         address: {:ipv4, []},
@@ -93,7 +98,8 @@ defmodule ForemanProtocol do
         cpu_flags: {:sha256, []},
         kernel: {:text, []},
         guest: {:sha256, []},
-        pool: {:text, []}}, []}
+        pool: {:text, []},
+        agent_disk: {:sha256, []}}, []}
   ]
 
   @doc "Validates the payload an agent sends when it joins its topic."

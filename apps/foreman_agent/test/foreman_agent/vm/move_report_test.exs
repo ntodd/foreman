@@ -53,6 +53,21 @@ defmodule ForemanAgent.VM.MoveReportTest do
     assert report.cpu_flags =~ ~r/\A[0-9a-f]{64}\z/
   end
 
+  test "says the SHA-256 of the box's agent disk", ctx do
+    disks = Path.join(Path.dirname(ctx.config.proc), "agent-disks")
+    File.mkdir_p!(disks)
+    File.write!(Path.join(disks, "#{ForemanAgent.Identity.version()}.img"), "disk")
+
+    report = MoveReport.report(%{ctx.config | agent_disks: disks})
+    assert report.agent_disk == Base.encode16(:crypto.hash(:sha256, "disk"), case: :lower)
+  end
+
+  test "an agent that can't make its agent disk leaves it out", ctx do
+    # Not running from a release, as in these tests.
+    disks = Path.join(Path.dirname(ctx.config.proc), "agent-disks")
+    refute Map.has_key?(MoveReport.report(%{ctx.config | agent_disks: disks}), :agent_disk)
+  end
+
   test "the flags' digest doesn't depend on their order", ctx do
     a = MoveReport.report(ctx.config).cpu_flags
     path = Path.join(ctx.config.proc, "cpuinfo")
