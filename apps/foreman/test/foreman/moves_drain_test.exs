@@ -223,23 +223,30 @@ defmodule Foreman.MovesDrainTest do
         |> Ecto.Changeset.change(return_home: true)
         |> Repo.update!()
 
+      # Both reports go in at the same second, so the quiet one replaces the
+      # busy one in the tracker and the average reads quiet. Leaving `now`
+      # to the wall clock keeps both when the second ticks over in between.
       now = System.system_time(:second)
       busy = %{cpu_percent: 180.0, memory_mb: 2048}
 
-      Foreman.Capacity.Tracker.record(ctx.spare.id, %{
-        at: now,
-        capacity: %{},
-        environments: %{env.id => busy}
-      })
+      Foreman.Capacity.Tracker.record(
+        ctx.spare.id,
+        %{at: now, capacity: %{}, environments: %{env.id => busy}},
+        now
+      )
 
       :ok = Moves.return_home()
       refute_received {:dispatch, _, %Command{type: "env.move_in"}}
 
-      Foreman.Capacity.Tracker.record(ctx.spare.id, %{
-        at: now,
-        capacity: %{},
-        environments: %{env.id => %{cpu_percent: 2.0, memory_mb: 2048}}
-      })
+      Foreman.Capacity.Tracker.record(
+        ctx.spare.id,
+        %{
+          at: now,
+          capacity: %{},
+          environments: %{env.id => %{cpu_percent: 2.0, memory_mb: 2048}}
+        },
+        now
+      )
 
       :ok = Moves.return_home()
       assert sent(ctx.home, "env.move_in").payload.mode == "live"
