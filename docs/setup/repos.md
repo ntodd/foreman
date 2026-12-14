@@ -154,6 +154,13 @@ What runs where:
   made in the tree, like `node_modules`, stay. Only the files the branch
   changed since the prebuild are written, so the rest keep their
   timestamps and a build tool like Mix only recompiles what changed.
+- Features get the versions the prebuild installed. A feature on a tag
+  that moves (`:1`, `:latest`) would otherwise be installed again from
+  scratch whenever the tag moved after the prebuild was built. A
+  `devcontainer-lock.json` committed in the repo still decides when
+  there is one. Features added to the config since the prebuild, and
+  each person's own features, resolve as usual, and so does a rebuild
+  of the environment.
 - The prebuild clones with a GitHub token that can only read the repo
   (and its extra repos). By default it gets no secrets at all: no user,
   repo, owner or environment secrets, and no Tailscale key. A hook that

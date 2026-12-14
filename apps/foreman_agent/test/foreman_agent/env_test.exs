@@ -1203,6 +1203,116 @@ defmodule ForemanAgent.EnvTest do
       assert git!(clone, ["status", "--porcelain", "--untracked-files=no"]) == ""
     end
 
+    test "building one saves the feature versions it gets, outside the clone",
+         %{ctx: ctx, config: config} do
+      stub_tools()
+      assert {:ok, _} = Env.run("env.create", payload(%{"prebuild" => true}), ctx)
+      {"devcontainer", params, _} = last_devcontainer()
+      meta = Env.paths(config, @env_id).meta
+      assert params.save_pins == Path.join(meta, "prebuild-features.json")
+      assert params.pins == nil
+
+      # An environment's own create, and a rebuild, save nothing.
+      assert {:ok, _} = Env.run("env.rebuild", payload(), ctx)
+      {"devcontainer", params, _} = last_devcontainer()
+      assert params.save_pins == nil
+    end
+
+    test "an environment from a prebuild installs the feature versions the prebuild got",
+         %{ctx: ctx, config: config} do
+      stub_tools(git_refresh: record_git(self()))
+      from = prebuilt_disk(config)
+      digest = "sha256:" <> String.duplicate("a", 64)
+
+      File.write!(Path.join(from.meta, "prebuild-features.json"), """
+      {
+        "features": {
+          "ghcr.io/devcontainers/features/node:1": {
+            "version": "1.6.1",
+            "resolved": "ghcr.io/devcontainers/features/node@#{digest}",
+            "integrity": "#{digest}"
+          }
+        }
+      }
+      """)
+
+      assert {:ok, _} = Env.run("env.create", payload(%{"prebuild_id" => @prebuild_id}), ctx)
+      {"devcontainer", params, _} = last_devcontainer()
+      assert params.pins == %{"ghcr.io/devcontainers/features/node:1" => digest}
+      assert params.save_pins == nil
+      # Only that create uses them: a rebuild resolves features again.
+      refute File.exists?(Path.join(Env.paths(config, @env_id).meta, "prebuild-features.json"))
+      assert {:ok, _} = Env.run("env.rebuild", payload(), ctx)
+      {"devcontainer", params, _} = last_devcontainer()
+      assert params.pins == nil
+    end
+
+    test "feature versions from a prebuild that don't check out are ignored",
+         %{ctx: ctx, config: config, tmp_dir: tmp} do
+      outside = Path.join(tmp, "outside.json")
+      digest = "sha256:" <> String.duplicate("a", 64)
+      pinned = ~s({"features":{"ghcr.io/o/features/f:1":{"integrity":"#{digest}"}}})
+      File.write!(outside, pinned)
+
+      for content <- [
+            "not json",
+            ~s({"features":{"ghcr.io/o/features/f:1":{"integrity":"sha256:../../x"}}}),
+            ~s({"features":[]}),
+            {:link, outside}
+          ] do
+        File.rm_rf!(Env.paths(config, @env_id).env_dir)
+        stub_tools(git_refresh: record_git(self()))
+        from = prebuilt_disk(config)
+        path = Path.join(from.meta, "prebuild-features.json")
+
+        case content do
+          {:link, target} -> File.ln_s!(target, path)
+          content -> File.write!(path, content)
+        end
+
+        assert {:ok, _} = Env.run("env.create", payload(%{"prebuild_id" => @prebuild_id}), ctx)
+        {"devcontainer", params, _} = last_devcontainer()
+        assert params.pins == nil, "took #{inspect(content)}"
+        assert "Couldn't use the prebuild's feature versions; resolving them again\n" in logged()
+      end
+    end
+
+    test "a devcontainer that doesn't come up with the prebuild's feature versions is tried without them",
+         %{ctx: ctx, config: config} do
+      # A pinned feature that no longer installs on the repo's new base
+      # image, say: only the up with pins fails.
+      stub_tools(
+        git_refresh: record_git(self()),
+        outcome: fn params ->
+          if params[:pins], do: {:error, "install.sh failed"}, else: :success
+        end
+      )
+
+      from = prebuilt_disk(config)
+      digest = "sha256:" <> String.duplicate("a", 64)
+
+      File.write!(
+        Path.join(from.meta, "prebuild-features.json"),
+        ~s({"features":{"ghcr.io/devcontainers/features/node:1":{"integrity":"#{digest}"}}})
+      )
+
+      assert {:ok, _} = Env.run("env.create", payload(%{"prebuild_id" => @prebuild_id}), ctx)
+
+      ups = for {"devcontainer", params, _} <- runs(), do: {params.pins, params.remove_existing}
+
+      # The container the first try made goes, so the second builds its own
+      # and runs every lifecycle command again.
+      assert ups == [
+               {%{"ghcr.io/devcontainers/features/node:1" => digest}, false},
+               {nil, true}
+             ]
+
+      assert Enum.any?(
+               logged(),
+               &(&1 =~ "didn't come up with the prebuild's feature versions")
+             )
+    end
+
     test "a create from a prebuild that fails never comes back as the prebuild",
          %{ctx: ctx, config: config} do
       stub_tools(outcome: :error, git_refresh: record_git(self()))

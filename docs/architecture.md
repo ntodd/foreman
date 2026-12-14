@@ -265,7 +265,18 @@ every file written (and deleted files still removed). When the rest is
 in doubt (no recorded commit, a branch rewritten since, submodules, or a
 git step that fails), the index stays empty and every file is written,
 as before. Then it runs `devcontainer up` as usual, which makes
-the environment's containers from the cache. The
+the environment's containers from the cache. The prebuild also saves the
+versions of the repo's features it installed (in the format of a
+`devcontainer-lock.json`, in the agent's own directory rather than the
+clone), and when the repo doesn't commit a lock file, this create
+installs those versions, so a feature on a tag that moved since doesn't
+miss the cache. Only each feature's digest is used, and it's fetched
+from that feature's own repository, so the saved file can't swap in a
+different feature. If the saved versions can't be installed (one the
+registry no longer has, say), the features are found again as they are
+now. Features the prebuild didn't have, and the person's own, resolve as
+usual, except a person's feature that the repo's features already have,
+which keeps the repo's version so it's installed once. The
 guest agent's home is on tmpfs, so nothing the prebuild left runs as it. Building another replaces the
 ready one; `box.prebuild.delete` frees a box's copy, and `box.gc` names
 every prebuild the control plane knows on the box so it deletes the

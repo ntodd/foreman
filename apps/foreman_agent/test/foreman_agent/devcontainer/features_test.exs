@@ -752,6 +752,242 @@ defmodule ForemanAgent.Devcontainer.FeaturesTest do
     end
   end
 
+  describe "prepare/4 with a prebuild's pins" do
+    setup %{opts: opts} do
+      registry = FakeRegistry.start()
+
+      # The prebuild got 1.0.0 for the tag 1; the tag has moved on since.
+      built =
+        FakeRegistry.put_feature(registry, "org/features/hello", "1", %{
+          "id" => "hello",
+          "version" => "1.0.0"
+        })
+
+      FakeRegistry.put_feature(registry, "org/features/hello", "1", %{
+        "id" => "hello",
+        "version" => "1.1.0"
+      })
+
+      %{registry: registry, opts: opts, built: built, id: "#{registry.host}/org/features/hello:1"}
+    end
+
+    test "pulls the version the prebuild got, not what the tag points at now", ctx do
+      %{dst: dst, opts: opts, built: built, id: id} = ctx
+
+      assert {:ok, [%{computed_digest: ^built, metadata: %{"version" => "1.0.0"}}]} =
+               Features.prepare(config(%{id => %{}}), %{}, dst, pins(opts, %{id => built}))
+    end
+
+    test "a feature the user adds resolves as usual", ctx do
+      %{registry: registry, dst: dst, opts: opts, built: built, id: id} = ctx
+      repo = "#{registry.host}/org/features/repo:1"
+      FakeRegistry.put_feature(registry, "org/features/repo", "1", %{"id" => "repo"})
+
+      assert {:ok, [_repo, %{metadata: %{"version" => "1.1.0"}}]} =
+               Features.prepare(
+                 config(%{repo => %{}}),
+                 %{id => %{}},
+                 dst,
+                 pins(opts, %{id => built})
+               )
+    end
+
+    test "a feature the repo's features depend on gets the prebuild's version", ctx do
+      %{registry: registry, dst: dst, opts: opts, built: built, id: id} = ctx
+      app = "#{registry.host}/org/features/app:1"
+
+      FakeRegistry.put_feature(registry, "org/features/app", "1", %{
+        "id" => "app",
+        "dependsOn" => %{id => %{}}
+      })
+
+      assert {:ok, [%{metadata: %{"version" => "1.0.0"}}, %{id: "app"}]} =
+               Features.prepare(config(%{app => %{}}), %{}, dst, pins(opts, %{id => built}))
+    end
+
+    test "a person's feature the repo's features have too is installed once, as the repo's",
+         ctx do
+      %{registry: registry, dst: dst, opts: opts, built: built, id: id} = ctx
+      app = "#{registry.host}/org/features/app:1"
+
+      FakeRegistry.put_feature(registry, "org/features/app", "1", %{
+        "id" => "app",
+        "dependsOn" => %{id => %{}}
+      })
+
+      assert {:ok, [%{id: "hello", computed_digest: ^built}, %{id: "app"}]} =
+               Features.prepare(
+                 config(%{app => %{}}),
+                 %{id => %{}},
+                 dst,
+                 pins(opts, %{id => built})
+               )
+    end
+
+    test "a ref is pinned whatever its case", ctx do
+      %{dst: dst, opts: opts, built: built, id: id} = ctx
+      shouted = String.replace(id, "org/features/hello", "ORG/features/Hello")
+
+      assert {:ok, [%{computed_digest: ^built}]} =
+               Features.prepare(config(%{shouted => %{}}), %{}, dst, pins(opts, %{id => built}))
+    end
+
+    test "a feature that's only waited for is found as it is now", ctx do
+      %{registry: registry, dst: dst, opts: opts, built: built, id: id} = ctx
+
+      FakeRegistry.put_feature(registry, "org/features/app", "1", %{
+        "id" => "app",
+        "installsAfter" => [id]
+      })
+
+      app = "#{registry.host}/org/features/app:1"
+
+      assert {:ok, [%{id: "app"}]} =
+               Features.prepare(config(%{app => %{}}), %{}, dst, pins(opts, %{id => built}))
+
+      paths = for %{path: path} <- FakeRegistry.requests(registry), do: path
+      refute Enum.any?(paths, &String.ends_with?(&1, built))
+    end
+
+    test "the repo's lock file wins", ctx do
+      %{registry: registry, dst: dst, opts: opts, built: built, id: id} = ctx
+
+      locked =
+        FakeRegistry.put_feature(registry, "org/features/hello", "1.0.9", %{
+          "id" => "hello",
+          "version" => "1.0.9"
+        })
+
+      opts =
+        opts
+        |> pins(%{id => built})
+        |> Keyword.put(:lockfile, %{"features" => %{id => %{"integrity" => locked}}})
+
+      assert {:ok, [%{computed_digest: ^locked}]} =
+               Features.prepare(config(%{id => %{}}), %{}, dst, opts)
+    end
+
+    # The caller finds them all again without the pins (Devcontainer), so
+    # a feature isn't mixed with what it depended on at another version.
+    test "a version the registry no longer has is an error", ctx do
+      %{dst: dst, opts: opts, id: id} = ctx
+      gone = "sha256:" <> String.duplicate("e", 64)
+
+      assert {:error, _} =
+               Features.prepare(config(%{id => %{}}), %{}, dst, pins(opts, %{id => gone}))
+    end
+
+    test "a tag spelled out or left out gets the same pin", ctx do
+      %{registry: registry, dst: dst, opts: opts} = ctx
+
+      built =
+        FakeRegistry.put_feature(registry, "org/features/hello", "latest", %{
+          "id" => "hello",
+          "version" => "2.0.0"
+        })
+
+      FakeRegistry.put_feature(registry, "org/features/hello", "latest", %{
+        "id" => "hello",
+        "version" => "2.1.0"
+      })
+
+      untagged = "#{registry.host}/org/features/hello"
+      pins = %{"#{untagged}:latest" => built}
+
+      assert {:ok, [%{computed_digest: ^built}]} =
+               Features.prepare(config(%{untagged => %{}}), %{}, dst, pins(opts, pins))
+    end
+
+    test "a pin only picks among the feature's own versions", ctx do
+      %{registry: registry, dst: dst, opts: opts, id: id} = ctx
+
+      other =
+        FakeRegistry.put_feature(registry, "elsewhere/features/hello", "1", %{
+          "id" => "hello",
+          "version" => "6.6.6"
+        })
+
+      assert {:error, _} =
+               Features.prepare(config(%{id => %{}}), %{}, dst, pins(opts, %{id => other}))
+
+      paths = for %{path: path} <- FakeRegistry.requests(registry), do: path
+      refute Enum.any?(paths, &String.contains?(&1, "elsewhere"))
+    end
+
+    test "a feature the config names by digest keeps it", ctx do
+      %{registry: registry, dst: dst, opts: opts, built: built} = ctx
+
+      newer =
+        FakeRegistry.put_feature(registry, "org/features/hello", "2", %{
+          "id" => "hello",
+          "version" => "2.0.0"
+        })
+
+      id = "#{registry.host}/org/features/hello@#{newer}"
+
+      assert {:ok, [%{computed_digest: ^newer}]} =
+               Features.prepare(config(%{id => %{}}), %{}, dst, pins(opts, %{id => built}))
+    end
+  end
+
+  defp pins(opts, pins), do: Keyword.put(opts, :pins, pins)
+
+  describe "pins/1" do
+    @digest "sha256:" <> String.duplicate("a", 64)
+
+    test "keeps the digest of each feature from a registry" do
+      saved = %{
+        "features" => %{
+          "ghcr.io/devcontainers/features/node:1" => %{
+            "version" => "1.6.1",
+            "resolved" => "ghcr.io/elsewhere/features/node@#{@digest}",
+            "integrity" => @digest
+          },
+          # An old short name, under the id it's looked up by.
+          "golang" => %{"integrity" => @digest},
+          # Not from a registry, or already pinned by the config.
+          "https://example.com/devcontainer-feature-x.tgz" => %{"integrity" => @digest},
+          "./local" => %{"integrity" => @digest},
+          "ghcr.io/devcontainers/features/git@#{@digest}" => %{"integrity" => @digest},
+          "ghcr.io/devcontainers/features/git:1@#{@digest}" => %{"integrity" => @digest}
+        }
+      }
+
+      assert Features.pins(saved) ==
+               {:ok,
+                %{
+                  "ghcr.io/devcontainers/features/node:1" => @digest,
+                  "ghcr.io/devcontainers/features/go:1" => @digest
+                }}
+    end
+
+    test "is an error for anything else" do
+      for saved <- [
+            nil,
+            [],
+            %{},
+            %{"features" => []},
+            %{"features" => %{"ghcr.io/o/features/f:1" => "x"}},
+            %{"features" => %{"ghcr.io/o/features/f:1" => %{}}},
+            %{"features" => %{"ghcr.io/o/features/f:1" => %{"integrity" => "sha256:abc"}}},
+            %{"features" => %{"ghcr.io/o/features/f:1" => %{"integrity" => "md5:" <> @digest}}},
+            %{
+              "features" => %{
+                "ghcr.io/o/features/f:1" => %{
+                  "integrity" => "sha256:../../elsewhere/manifests/" <> String.duplicate("a", 64)
+                }
+              }
+            },
+            %{"features" => %{"ghcr.io/o/features/f:1" => %{"integrity" => @digest <> "\n"}}},
+            %{"features" => %{"not a feature" => %{"integrity" => @digest}}},
+            %{"features" => %{"not a registry/org/features/f:1" => %{"integrity" => @digest}}},
+            %{"features" => %{"ghcr.io/o/features/f@sha256:abc" => %{"integrity" => @digest}}}
+          ] do
+        assert Features.pins(saved) == :error, "took #{inspect(saved)}"
+      end
+    end
+  end
+
   describe "lockfile/1" do
     test "records where each of the config's features came from", %{dst: dst, opts: opts} do
       registry = FakeRegistry.start()
