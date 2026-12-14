@@ -64,7 +64,10 @@ defmodule ForemanAgent.VM.Prebuild do
          %{
            "prebuild_id" => id,
            "size_mb" => div(used_bytes(disk(config, id)), 1_048_576),
-           "feature_version" => up["feature_version"]
+           "feature_version" => up["feature_version"],
+           # The commit the guest cloned, which tells the control plane
+           # when the branch has moved on since. Guests before it don't say.
+           "commit" => commit(up["commit"])
          }}
       end
       |> normalize()
@@ -209,6 +212,12 @@ defmodule ForemanAgent.VM.Prebuild do
   rescue
     _ -> 0
   end
+
+  defp commit(sha) when is_binary(sha) do
+    if sha =~ ~r/\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z/, do: sha
+  end
+
+  defp commit(_sha), do: nil
 
   defp put_present(map, _key, nil), do: map
   defp put_present(map, key, value), do: Map.put(map, key, value)

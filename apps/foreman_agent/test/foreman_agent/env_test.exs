@@ -1328,6 +1328,25 @@ defmodule ForemanAgent.EnvTest do
       assert Enum.any?(runs(), fn {cmd, args, _} -> cmd == "git" and "clone" in args end)
     end
 
+    test "building one reports the commit it cloned", %{ctx: ctx, tmp_dir: tmp} do
+      {ctx, url, push} = real_git_repo(ctx, tmp, %{"same.txt" => "same\n"})
+      head = push.(%{"same.txt" => "changed\n"})
+
+      p =
+        payload(%{
+          "env_id" => @prebuild_id,
+          "slug" => "prebuild-0b0e5c55",
+          "clone_url" => url,
+          "prebuild" => true
+        })
+
+      assert {:ok, %{"commit" => ^head}} = Env.run("env.create", p, ctx)
+
+      # An environment's own create doesn't say.
+      assert {:ok, result} = Env.run("env.create", payload(%{"clone_url" => url}), ctx)
+      refute Map.has_key?(result, "commit")
+    end
+
     test "building one keeps its Dockerfiles' base images by tag", %{ctx: ctx, config: config} do
       clone = Env.paths(config, @env_id, "acme/storefront").clone
       context = Path.join(clone, ".devcontainer")

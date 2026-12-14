@@ -28,7 +28,7 @@ defmodule Foreman.RuntimeConfigTest do
         ] ++
         ["FOREMAN_ALLOWED_ORG", "FOREMAN_BASE_URL", "FOREMAN_GITHUB_PRIVATE_KEY"] ++
         ["FOREMAN_GITHUB_PRIVATE_KEY_FILE", "FOREMAN_UPDATE_CHECK", "DATABASE_SSL_CACERTFILE"] ++
-        ["FOREMAN_UPDATER"]
+        ["FOREMAN_UPDATER", "FOREMAN_PREBUILD_MIN_FREE_DISK_GB", "FOREMAN_PREBUILD_REBUILD_HOUR"]
 
     saved_env = Map.new(keys, &{&1, System.get_env(&1)})
     saved_database = Application.get_env(:foreman, :database)
@@ -55,6 +55,26 @@ defmodule Foreman.RuntimeConfigTest do
 
     System.put_env("FOREMAN_TRUSTED_PROXIES", "172.16.0.0/40")
     assert_raise ArgumentError, ~r/FOREMAN_TRUSTED_PROXIES/, fn -> read_config() end
+  end
+
+  test "prebuilds' free disk and nightly hour have defaults, and take whole numbers" do
+    Application.put_env(:foreman, :database, "postgres")
+    System.delete_env("FOREMAN_PREBUILD_MIN_FREE_DISK_GB")
+    System.delete_env("FOREMAN_PREBUILD_REBUILD_HOUR")
+    assert %{prebuild_min_free_disk_gb: 64, prebuild_rebuild_hour: 8} = Map.new(read_config())
+
+    System.put_env("FOREMAN_PREBUILD_MIN_FREE_DISK_GB", "100")
+    System.put_env("FOREMAN_PREBUILD_REBUILD_HOUR", "3")
+    assert %{prebuild_min_free_disk_gb: 100, prebuild_rebuild_hour: 3} = Map.new(read_config())
+
+    for {name, value} <- [
+          {"FOREMAN_PREBUILD_MIN_FREE_DISK_GB", "64GB"},
+          {"FOREMAN_PREBUILD_REBUILD_HOUR", "24"}
+        ] do
+      System.put_env(name, value)
+      assert_raise RuntimeError, ~r/#{name}/, fn -> read_config() end
+      System.delete_env(name)
+    end
   end
 
   test "TLS proxy ranges are configured independently of client-IP forwarding" do

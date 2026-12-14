@@ -284,6 +284,24 @@ rest. A build fails when the box's agent rejoins without it, and one that
 never reports back fails after five hours; a result that arrives later
 still counts.
 
+The build's result includes the commit the guest cloned (`commit`),
+which the control plane keeps on the prebuild. `Foreman.Jobs.RebuildPrebuilds`
+runs a few minutes after each repo sync and builds a ready prebuild
+again, on no one's behalf, when GitHub's compare from that commit to the
+default branch lists a file the build depends on
+(`Foreman.Prebuilds.Inputs`), and every night from
+`FOREMAN_PREBUILD_REBUILD_HOUR` (UTC). It starts at most one on a box at
+a time, never while anything else is building there, and not on a box
+whose last reported free disk is under `FOREMAN_PREBUILD_MIN_FREE_DISK_GB`
+or unknown; a build an admin starts is refused under that minimum or
+while an automatic build runs on the box, and allowed when the box
+hasn't reported its disk. When GitHub can't say what changed, or the box
+didn't report the commit (an older agent), a push since the prebuild
+builds it again, at most every 6 hours. Everything is checked again
+under the box's row lock before a build starts. The `commit` field came
+without a new protocol version: older control planes ignore it, and
+older agents leave it out.
+
 ### Generated overlay
 
 ```yaml

@@ -68,8 +68,10 @@ defmodule Foreman.GitHub.Client do
               {:ok, [map()]} | {:error, :not_found | term()}
   @doc """
   How `head` compares with `base`: `ahead_by` commits in `head` that
-  aren't in `base`, `behind_by` the other way round. `{:error, :not_found}`
-  when GitHub doesn't have one of them.
+  aren't in `base`, `behind_by` the other way round, GitHub's `status`
+  ("ahead", "behind", "diverged" or "identical"), and the paths of the
+  files that changed (nil when GitHub didn't list them; it lists 300 at
+  most). `{:error, :not_found}` when GitHub doesn't have one of them.
   """
   @callback compare(
               token :: String.t(),
@@ -77,7 +79,14 @@ defmodule Foreman.GitHub.Client do
               base :: String.t(),
               head :: String.t()
             ) ::
-              {:ok, %{ahead_by: non_neg_integer(), behind_by: non_neg_integer()}}
+              {:ok,
+               %{
+                 required(:ahead_by) => non_neg_integer(),
+                 required(:behind_by) => non_neg_integer(),
+                 optional(:status) => String.t() | nil,
+                 optional(:files) => [String.t()] | nil,
+                 optional(:file_count) => non_neg_integer() | nil
+               }}
               | {:error, :not_found | term()}
   @callback convert_manifest(code :: String.t()) :: {:ok, map()} | {:error, term()}
   @doc """

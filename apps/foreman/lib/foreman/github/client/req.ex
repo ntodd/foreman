@@ -246,10 +246,19 @@ defmodule Foreman.GitHub.Client.Req do
   def compare(token, full_name, base, head) do
     url = "/repos/#{full_name}/compare/#{encode_path(base)}...#{encode_path(head)}"
 
+    # One commit is enough; the changed files come on the first page
+    # whatever the page size.
     case Req.get(api(bearer(token)), url: url, params: [per_page: 1]) do
-      {:ok, %{status: 200, body: %{"ahead_by" => ahead, "behind_by" => behind}}}
+      {:ok, %{status: 200, body: %{"ahead_by" => ahead, "behind_by" => behind} = body}}
       when is_integer(ahead) and is_integer(behind) ->
-        {:ok, %{ahead_by: ahead, behind_by: behind}}
+        {:ok,
+         %{
+           status: body["status"],
+           ahead_by: ahead,
+           behind_by: behind,
+           files: changed_files(body["files"]),
+           file_count: if(is_list(body["files"]), do: length(body["files"]))
+         }}
 
       {:ok, %{status: 404}} ->
         {:error, :not_found}
@@ -258,6 +267,17 @@ defmodule Foreman.GitHub.Client.Req do
         unexpected(other)
     end
   end
+
+  # Each changed file's path, and a renamed file's old path too. nil when
+  # the answer has no list.
+  defp changed_files(files) when is_list(files) do
+    for %{"filename" => name} = file <- files,
+        path <- [name, file["previous_filename"]],
+        is_binary(path),
+        do: path
+  end
+
+  defp changed_files(_files), do: nil
 
   @impl true
   def list_dir(token, full_name, path) do

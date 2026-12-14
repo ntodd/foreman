@@ -332,6 +332,39 @@ defmodule Foreman.PrebuildsTest do
     assert payload.prebuild_id == old.id
   end
 
+  test "the box's result says which commit it was built from, when it knows", ctx do
+    online(ctx.box)
+    commit = String.duplicate("a", 40)
+
+    for {said, recorded} <- [{commit, commit}, {"HEAD", nil}, {nil, nil}] do
+      {:ok, prebuild} = Prebuilds.build(ctx.scope, ctx.repo, ctx.box)
+      assert_receive {:dispatch, %Command{type: "box.prebuild"} = cmd}
+      result = %{"prebuild_id" => prebuild.id, "size_mb" => 1, "commit" => said}
+      report(ctx.box, cmd.op_id, %{status: "ok", result: result})
+      assert %Prebuild{status: "ready", commit_sha: ^recorded} = Repo.reload!(prebuild)
+    end
+  end
+
+  test "a box low on disk can't build one, and says how much it has", ctx do
+    online(ctx.box)
+
+    box =
+      ctx.box
+      |> Ecto.Changeset.change(capacity: %{"disk_mb" => 200_000, "disk_free_mb" => 40_960})
+      |> Repo.update!()
+
+    assert {:error, "The box has 40 GB of disk free. A prebuild needs at least 64 GB."} =
+             Prebuilds.build(ctx.scope, ctx.repo, box)
+
+    refute_receive {:dispatch, %Command{type: "box.prebuild"}}
+  end
+
+  test "a box that hasn't said how much disk it has free can build one", ctx do
+    online(ctx.box)
+    box = ctx.box |> Ecto.Changeset.change(capacity: nil) |> Repo.update!()
+    assert {:ok, _} = Prebuilds.build(ctx.scope, ctx.repo, box)
+  end
+
   test "a build that fails says why, and keeps the one before", ctx do
     online(ctx.box)
     old = prebuild_fixture(ctx.repo, ctx.box, %{})

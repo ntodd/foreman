@@ -377,6 +377,8 @@ plane from starting, so a typo can't quietly turn one off.
 | `FOREMAN_ALLOWED_USERS` | | Other logins that may sign in |
 | `FOREMAN_ALLOWED_ORG` | | Active members of this org may sign in |
 | `FOREMAN_SLUG_STYLE` | `personal` | `team` puts the login in environment names |
+| `FOREMAN_PREBUILD_MIN_FREE_DISK_GB` | `64` | The free disk a box needs before a prebuild starts there ([repos.md](repos.md#prebuilds)) |
+| `FOREMAN_PREBUILD_REBUILD_HOUR` | `8` | The hour (UTC, 0 to 23) the nightly prebuild rebuilds start ([repos.md](repos.md#automatic-rebuilds)) |
 | `FOREMAN_TAILSCALE_CLIENT_ID`, `_CLIENT_SECRET` | | Tailscale OAuth client |
 | `FOREMAN_TAILSCALE_TAGS` | (none) | Extra tags every environment gets. `tag:foreman-env` is always applied, and cleanup only deletes devices that have it |
 | `FOREMAN_TAILSCALE_DEPLOYMENT_TAG` | (none) | A tag only this deployment uses. Every environment gets it, and cleanup also removes this deployment's devices it has no record of ([tailscale.md](tailscale.md#a-tag-per-deployment)) |
