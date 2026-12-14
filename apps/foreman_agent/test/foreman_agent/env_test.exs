@@ -4,6 +4,8 @@ defmodule ForemanAgent.EnvTest do
   import Mox
 
   alias ForemanAgent.{Config, DevcontainerMock, DockerMock, Env, RunnerMock}
+  alias ForemanAgent.Runner.Local
+  alias ForemanAgent.Test.GitServer
 
   @moduletag :tmp_dir
 
@@ -121,7 +123,7 @@ defmodule ForemanAgent.EnvTest do
 
       case {command, args} do
         {"git", args} ->
-          fake_git(args, devcontainer, opts)
+          git(args, run_opts, devcontainer, opts)
 
         {"docker", ["compose" | _] = args} ->
           fake_docker(args, compose, containers, opts)
@@ -140,6 +142,19 @@ defmodule ForemanAgent.EnvTest do
           flunk("unexpected command: #{inspect(other)}")
       end
     end)
+  end
+
+  # git itself with `:real_git` (the agent's home directory, so the git
+  # config of whoever runs the tests isn't used), or a stand-in.
+  defp git(args, run_opts, devcontainer, opts) do
+    case Keyword.get(opts, :real_git) do
+      nil ->
+        fake_git(args, devcontainer, opts)
+
+      home ->
+        env = run_opts |> Keyword.get(:env, %{}) |> Map.put("HOME", home)
+        Local.run("git", args, Keyword.put(run_opts, :env, env))
+    end
   end
 
   # git, run on the clone after a prebuild's is taken over: `:git_refresh`
@@ -222,8 +237,9 @@ defmodule ForemanAgent.EnvTest do
     networks = Keyword.get(opts, :networks, fn _filters -> [] end)
     stub(DockerMock, :list_networks, fn filters -> {:ok, networks.(filters)} end)
 
+    # A prebuild is built under its own id, in the same way.
     stub(DockerMock, :list_containers, fn
-      ["foreman.env_id=" <> @env_id] ->
+      ["foreman.env_id=" <> _env_id] ->
         {:ok, containers |> Agent.get(& &1) |> List.wrap() |> Enum.map(&fake_container/1)}
 
       ["com.docker.compose.project=" <> _] ->
@@ -741,6 +757,7 @@ defmodule ForemanAgent.EnvTest do
 
   describe "prebuilds" do
     @prebuild_id "0b0e5c55-7d0b-4c8e-9e6f-3a2b1c0d9e8f"
+    @long_ago 1_577_836_800
 
     # What building a prebuild leaves on the disk: the clone, the saved
     # spec, and whatever the prebuild's own code left in the clone's git
@@ -778,7 +795,25 @@ defmodule ForemanAgent.EnvTest do
         :erlang.term_to_binary(%{slug: "prebuild-0b0e5c55", env_id: @prebuild_id})
       )
 
+      # The commit the prebuild cloned, as building it records.
+      File.write!(Path.join(from.meta, "prebuild-commit"), @head <> "\n")
       from
+    end
+
+    # The git commands record_git/1 saw, in order, as {command, args}.
+    defp git_runs do
+      receive do
+        {:git_run, args} ->
+          verb =
+            args
+            |> Enum.drop_while(&(&1 != "-C"))
+            |> Enum.drop(2)
+            |> Enum.find(&(not String.starts_with?(&1, "-")))
+
+          [{verb, args} | git_runs()]
+      after
+        0 -> []
+      end
     end
 
     defp record_git(test) do
@@ -787,6 +822,120 @@ defmodule ForemanAgent.EnvTest do
         {:ok, %{status: 0, output: ""}}
       end
     end
+
+    # A repo with the devcontainer and `files` on main, served over HTTP the
+    # way the agent fetches from GitHub, and the agent running real git with
+    # a home of its own. Returns the context, the clone URL, and a function
+    # that pushes a commit to main: `files` maps paths to content, or to nil
+    # to delete them, `{:rewrite, files}` replaces main with unrelated
+    # history, and `{:submodule, path}` adds a submodule at `path`.
+    defp real_git_repo(ctx, tmp, files) do
+      root = Path.join(tmp, "git")
+      upstream = Path.join(tmp, "upstream")
+      bare = Path.join(root, "storefront.git")
+      home = Path.join(tmp, "home")
+      File.mkdir_p!(upstream)
+      File.mkdir_p!(home)
+
+      devcontainer = %{
+        ".devcontainer/devcontainer.json" => @devcontainer,
+        ".devcontainer/docker-compose.yml" => "services: {}\n"
+      }
+
+      git!(upstream, ["init", "-q", "-b", "main"])
+      commit!(upstream, Map.merge(devcontainer, files))
+      git!(tmp, ["clone", "-q", "--bare", upstream, bare])
+      git!(bare, ["update-server-info"])
+
+      push = fn
+        {:rewrite, files} ->
+          git!(upstream, ["checkout", "-q", "--orphan", "rewritten"])
+          git!(upstream, ["rm", "-rqf", "."])
+          commit!(upstream, Map.merge(devcontainer, files))
+          git!(upstream, ["push", "-qf", bare, "rewritten:main"])
+          git!(bare, ["update-server-info"])
+          git!(upstream, ["rev-parse", "HEAD"])
+
+        {:submodule, path} ->
+          File.write!(Path.join(upstream, ".gitmodules"), """
+          [submodule "#{path}"]
+          \tpath = #{path}
+          \turl = https://github.com/acme/#{Path.basename(path)}.git
+          """)
+
+          git!(upstream, ["add", ".gitmodules"])
+          sha = git!(upstream, ["rev-parse", "HEAD"])
+          # A submodule that isn't checked out, which later commits keep.
+          File.mkdir_p!(Path.join(upstream, path))
+          git!(upstream, ["update-index", "--add", "--cacheinfo", "160000,#{sha},#{path}"])
+          git!(upstream, ["commit", "-qm", "submodule"])
+          git!(upstream, ["push", "-q", bare, "main"])
+          git!(bare, ["update-server-info"])
+          git!(upstream, ["rev-parse", "HEAD"])
+
+        files ->
+          commit!(upstream, files)
+          git!(upstream, ["push", "-q", bare, "main"])
+          git!(bare, ["update-server-info"])
+          git!(upstream, ["rev-parse", "HEAD"])
+      end
+
+      stub_tools(real_git: home)
+      config = %{ctx.config | allowed_git_hosts: ["127.0.0.1"], insecure_git_hosts: ["127.0.0.1"]}
+      url = GitServer.start(root, []) <> "/storefront.git"
+      {%{ctx | config: config}, url, push}
+    end
+
+    defp commit!(dir, files) do
+      for {path, content} <- files do
+        full = Path.join(dir, path)
+
+        if content do
+          File.mkdir_p!(Path.dirname(full))
+          File.write!(full, content)
+        else
+          File.rm!(full)
+        end
+      end
+
+      git!(dir, ["add", "-A"])
+      git!(dir, ["commit", "-qm", "change"])
+    end
+
+    # git with nobody's config, as the test's own tool.
+    defp git!(dir, args) do
+      {out, 0} =
+        System.cmd(
+          "git",
+          ["-c", "user.name=Test", "-c", "user.email=test@example.com" | args],
+          cd: dir,
+          stderr_to_stdout: true,
+          env: [{"GIT_CONFIG_GLOBAL", "/dev/null"}, {"GIT_CONFIG_NOSYSTEM", "1"}]
+        )
+
+      String.trim(out)
+    end
+
+    # What box.prebuild runs in the prebuild's VM.
+    defp build_prebuild(ctx, url) do
+      p =
+        payload(%{
+          "env_id" => @prebuild_id,
+          "slug" => "prebuild-0b0e5c55",
+          "clone_url" => url,
+          "prebuild" => true,
+          "tailscale" => %{"enabled" => false}
+        })
+
+      assert {:ok, _} = Env.run("env.create", p, ctx)
+      # What the build ran isn't what the test is about.
+      runs()
+      logged()
+    end
+
+    defp age(dir, paths), do: Enum.each(paths, &File.touch!(Path.join(dir, &1), @long_ago))
+
+    defp mtime(dir, path), do: File.stat!(Path.join(dir, path), time: :posix).mtime
 
     test "an environment takes over a prebuild's clone, brought up to date with its own token",
          %{ctx: ctx, config: config} do
@@ -810,18 +959,23 @@ defmodule ForemanAgent.EnvTest do
       # prebuild's code put in the old one is used.
       refute File.exists?(Path.join(to.clone, ".git/refs/replace"))
       refute File.exists?(Path.join(to.clone, ".git/objects/info/alternates"))
-      assert_received {:git_run, init}
-      assert "init" in init
+      seen = git_runs()
 
+      assert for({verb, _} <- seen, verb not in ["rev-parse", "ls-tree", "diff"], do: verb) ==
+               ["init", "fetch", "read-tree", "update-index", "checkout"]
+
+      git_runs = Map.new(seen)
       helper = Path.join(to.meta, "git-credential")
       assert File.read!(helper) =~ Path.join(to.secrets, "github-token")
-      assert_received {:git_run, fetch}
-      assert ("credential.helper=" <> helper) in fetch
-      assert "fetch" in fetch
-      assert_received {:git_run, checkout}
+      assert ("credential.helper=" <> helper) in git_runs["fetch"]
+      assert "--no-recurse-submodules" in git_runs["fetch"]
+      # Then the index, from the commit the prebuild cloned, refreshed
+      # against the files on disk.
+      assert ["read-tree", @head] == Enum.take(git_runs["read-tree"], -2)
+      assert "--refresh" in git_runs["update-index"]
 
       assert ["checkout", "-f", "-B", "main", "refs/remotes/origin/main"] ==
-               Enum.take(checkout, -5)
+               Enum.take(git_runs["checkout"], -5)
 
       # What the prebuild's hooks made stays.
       assert File.exists?(Path.join(to.clone, "node_modules.txt"))
@@ -854,6 +1008,199 @@ defmodule ForemanAgent.EnvTest do
       refute File.exists?(
                Path.join(Env.paths(config, @env_id, "acme/storefront").clone, "node_modules.txt")
              )
+    end
+
+    # With real git: the repo is served over HTTP, a prebuild is built from
+    # it, and an environment then takes the prebuild's clone over.
+
+    test "an environment from a prebuild only rewrites the files its branch changed",
+         %{ctx: ctx, config: config, tmp_dir: tmp} do
+      {ctx, url, push} =
+        real_git_repo(ctx, tmp, %{
+          "same.txt" => "same\n",
+          "lib/same.ex" => "defmodule Same, do: nil\n",
+          "changed.txt" => "before\n",
+          "gone.txt" => "deleted on the branch\n"
+        })
+
+      build_prebuild(ctx, url)
+      from = Env.paths(config, @prebuild_id, "acme/storefront")
+      # What the prebuild's build made, and when.
+      File.mkdir_p!(Path.join(from.clone, "_build"))
+      File.write!(Path.join(from.clone, "_build/same.beam"), "compiled")
+      age(from.clone, ["same.txt", "lib/same.ex", "changed.txt", "_build/same.beam"])
+
+      tip = push.(%{"changed.txt" => "after\n", "added.txt" => "new\n", "gone.txt" => nil})
+
+      assert {:ok, _} =
+               Env.run(
+                 "env.create",
+                 payload(%{"prebuild_id" => @prebuild_id, "clone_url" => url}),
+                 ctx
+               )
+
+      clone = Env.paths(config, @env_id, "acme/storefront").clone
+      refute Enum.any?(runs(), fn {cmd, args, _} -> cmd == "git" and "clone" in args end)
+
+      # Files the branch didn't change keep their times, so build tools
+      # don't redo what the prebuild did.
+      assert mtime(clone, "same.txt") == @long_ago
+      assert mtime(clone, "lib/same.ex") == @long_ago
+      assert mtime(clone, "_build/same.beam") == @long_ago
+
+      assert File.read!(Path.join(clone, "changed.txt")) == "after\n"
+      assert File.read!(Path.join(clone, "added.txt")) == "new\n"
+      refute File.exists?(Path.join(clone, "gone.txt"))
+
+      assert git!(clone, ["rev-parse", "HEAD"]) == tip
+      assert git!(clone, ["symbolic-ref", "HEAD"]) == "refs/heads/main"
+      assert git!(clone, ["status", "--porcelain"]) == "?? _build/"
+    end
+
+    test "a prebuild's clone that its build changed still ends up as the branch",
+         %{ctx: ctx, config: config, tmp_dir: tmp} do
+      {ctx, url, push} =
+        real_git_repo(ctx, tmp, %{
+          "same.txt" => "same\n",
+          "edited.txt" => "as committed\n",
+          "removed.txt" => "as committed\n",
+          "linked.txt" => "as committed\n",
+          "docs/guide.md" => "as committed\n",
+          "notes.txt" => "as committed\n",
+          "run.sh" => "#!/bin/sh\n"
+        })
+
+      build_prebuild(ctx, url)
+      from = Env.paths(config, @prebuild_id, "acme/storefront")
+      elsewhere = Path.join(tmp, "elsewhere")
+      File.mkdir_p!(elsewhere)
+      File.write!(Path.join(elsewhere, "guide.md"), "elsewhere\n")
+
+      # What the prebuild's scripts could leave in its clone: edits,
+      # deletions, symlinks in place of a file and of a folder, and a
+      # changed exec bit.
+      File.write!(Path.join(from.clone, "edited.txt"), "edited\n")
+      File.rm!(Path.join(from.clone, "removed.txt"))
+      File.rm!(Path.join(from.clone, "linked.txt"))
+      File.ln_s!(Path.join(elsewhere, "guide.md"), Path.join(from.clone, "linked.txt"))
+      File.rm_rf!(Path.join(from.clone, "docs"))
+      File.ln_s!(elsewhere, Path.join(from.clone, "docs"))
+      File.chmod!(Path.join(from.clone, "run.sh"), 0o755)
+      # Keeping the size and time of a file the branch changes doesn't hide
+      # an edit.
+      notes = Path.join(from.clone, "notes.txt")
+      File.write!(notes, "as edited!!!\n")
+      age(from.clone, ["notes.txt", "same.txt"])
+
+      push.(%{"notes.txt" => "on the branch\n"})
+
+      assert {:ok, _} =
+               Env.run(
+                 "env.create",
+                 payload(%{"prebuild_id" => @prebuild_id, "clone_url" => url}),
+                 ctx
+               )
+
+      clone = Env.paths(config, @env_id, "acme/storefront").clone
+      assert File.read!(Path.join(clone, "edited.txt")) == "as committed\n"
+      assert File.read!(Path.join(clone, "removed.txt")) == "as committed\n"
+      assert File.read!(Path.join(clone, "notes.txt")) == "on the branch\n"
+      assert {:ok, %File.Stat{type: :regular}} = File.lstat(Path.join(clone, "linked.txt"))
+      assert File.read!(Path.join(clone, "linked.txt")) == "as committed\n"
+      assert {:ok, %File.Stat{type: :directory}} = File.lstat(Path.join(clone, "docs"))
+      assert File.read!(Path.join(clone, "docs/guide.md")) == "as committed\n"
+      assert Bitwise.band(File.stat!(Path.join(clone, "run.sh")).mode, 0o111) == 0
+      assert mtime(clone, "same.txt") == @long_ago
+      assert git!(clone, ["status", "--porcelain", "--untracked-files=no"]) == ""
+    end
+
+    test "a branch with submodules has every file written", %{
+      ctx: ctx,
+      config: config,
+      tmp_dir: tmp
+    } do
+      {ctx, url, push} = real_git_repo(ctx, tmp, %{"same.txt" => "same\n"})
+      push.({:submodule, "vendor/lib"})
+      build_prebuild(ctx, url)
+      age(Env.paths(config, @prebuild_id, "acme/storefront").clone, ["same.txt"])
+      tip = push.(%{"other.txt" => "new\n"})
+
+      assert {:ok, _} =
+               Env.run(
+                 "env.create",
+                 payload(%{"prebuild_id" => @prebuild_id, "clone_url" => url}),
+                 ctx
+               )
+
+      clone = Env.paths(config, @env_id, "acme/storefront").clone
+      refute mtime(clone, "same.txt") == @long_ago
+      assert File.read!(Path.join(clone, "other.txt")) == "new\n"
+      assert git!(clone, ["rev-parse", "HEAD"]) == tip
+    end
+
+    test "a file whose line endings the branch changed is written as a fresh clone has it",
+         %{ctx: ctx, config: config, tmp_dir: tmp} do
+      {ctx, url, push} =
+        real_git_repo(ctx, tmp, %{"windows.txt" => "line\n", "same.txt" => "same\n"})
+
+      build_prebuild(ctx, url)
+      age(Env.paths(config, @prebuild_id, "acme/storefront").clone, ["windows.txt", "same.txt"])
+      push.(%{".gitattributes" => "windows.txt eol=crlf\n"})
+
+      assert {:ok, _} =
+               Env.run(
+                 "env.create",
+                 payload(%{"prebuild_id" => @prebuild_id, "clone_url" => url}),
+                 ctx
+               )
+
+      clone = Env.paths(config, @env_id, "acme/storefront").clone
+      assert File.read!(Path.join(clone, "windows.txt")) == "line\r\n"
+    end
+
+    test "a .gitattributes the branch deleted goes, and so do its line endings",
+         %{ctx: ctx, config: config, tmp_dir: tmp} do
+      {ctx, url, push} =
+        real_git_repo(ctx, tmp, %{
+          ".gitattributes" => "windows.txt eol=crlf\n",
+          "windows.txt" => "line\n",
+          "gone.txt" => "deleted on the branch\n"
+        })
+
+      build_prebuild(ctx, url)
+      push.(%{".gitattributes" => nil, "gone.txt" => nil})
+
+      assert {:ok, _} =
+               Env.run(
+                 "env.create",
+                 payload(%{"prebuild_id" => @prebuild_id, "clone_url" => url}),
+                 ctx
+               )
+
+      clone = Env.paths(config, @env_id, "acme/storefront").clone
+      refute File.exists?(Path.join(clone, ".gitattributes"))
+      refute File.exists?(Path.join(clone, "gone.txt"))
+      assert File.read!(Path.join(clone, "windows.txt")) == "line\n"
+    end
+
+    test "an environment from a prebuild of a branch that was rewritten since",
+         %{ctx: ctx, config: config, tmp_dir: tmp} do
+      {ctx, url, push} = real_git_repo(ctx, tmp, %{"old.txt" => "old history\n"})
+      build_prebuild(ctx, url)
+
+      tip = push.({:rewrite, %{"new.txt" => "new history\n"}})
+
+      assert {:ok, _} =
+               Env.run(
+                 "env.create",
+                 payload(%{"prebuild_id" => @prebuild_id, "clone_url" => url}),
+                 ctx
+               )
+
+      clone = Env.paths(config, @env_id, "acme/storefront").clone
+      assert File.read!(Path.join(clone, "new.txt")) == "new history\n"
+      assert git!(clone, ["rev-parse", "HEAD"]) == tip
+      assert git!(clone, ["status", "--porcelain", "--untracked-files=no"]) == ""
     end
 
     test "a create from a prebuild that fails never comes back as the prebuild",
