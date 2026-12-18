@@ -194,8 +194,7 @@ defmodule ForemanWeb.ForemanComponents do
       </p>
       <p :if={@problem != :default_bridge} class="mt-2 text-xs">
         Run the install command on the box again. An enrolled box needs no token, and this one keeps its policy and default bridge setting: <span class="font-mono break-all">{@command}</span>. If the firewall is installed,
-        <span class="font-mono">systemctl status foreman-firewall</span>
-        on the box says what's wrong.
+        <span class="font-mono">systemctl status foreman-firewall</span> on the box says what's wrong.
       </p>
     </.callout>
     """

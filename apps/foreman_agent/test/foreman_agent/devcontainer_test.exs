@@ -129,8 +129,12 @@ defmodule ForemanAgent.DevcontainerTest do
     end)
   end
 
-  defp fail_key("docker", ["compose" | args]),
-    do: {:compose, Enum.find(args, &(&1 in ["config", "build", "up"]))}
+  defp fail_key("docker", ["compose" | args]) do
+    case Enum.find(args, &(&1 in ["config", "build", "up", "pull"])) do
+      "build" -> {:compose, if("--pull" in args, do: "build --pull", else: "build")}
+      verb -> {:compose, verb}
+    end
+  end
 
   defp fail_key("docker", [verb | _]), do: {:docker, verb}
   defp fail_key(command, _args), do: command
@@ -178,6 +182,9 @@ defmodule ForemanAgent.DevcontainerTest do
     Agent.update(world, &update_in(&1, [:containers], fn c -> Map.delete(c, id) end))
     {:ok, %{status: 0, output: ""}}
   end
+
+  defp run(world, "docker", ["pull", "--quiet", image], opts),
+    do: run(world, "docker", ["pull", image], opts)
 
   defp run(world, "docker", ["pull", image], _opts) do
     Agent.update(
@@ -782,6 +789,162 @@ defmodule ForemanAgent.DevcontainerTest do
 
       # The last build's files went with it.
       for file <- first_up |> files() |> tl(), do: refute(File.exists?(file))
+    end
+  end
+
+  describe "up/2 pulling the newest images" do
+    defp pulling(params), do: Map.put(params, :pull_images, true)
+
+    defp image_pulls(runs),
+      do: for({"docker", ["pull", "--quiet", ref], _} <- runs, do: ref)
+
+    defp index(runs, fun), do: Enum.find_index(runs, fun)
+
+    defp compose?(run, verb),
+      do: match?({"docker", ["compose" | _], _}, run) and verb in elem(run, 1)
+
+    test "pulls the services' images after the initialize command, then builds pulling the bases",
+         %{params: params, ctx: ctx, compose_file: compose_file} do
+      params = params |> pulling() |> put_in([:config, "initializeCommand"], "true")
+
+      assert {:ok, _} = Devcontainer.up(params, ctx)
+      runs = runs()
+
+      # The services' own images, as compose starts them.
+      assert [{pull_args, pull_opts}] = compose_runs(runs, "pull")
+
+      assert pull_args == [
+               "--project-name",
+               "storefront-2",
+               "-f",
+               compose_file,
+               "pull",
+               "--quiet",
+               "--ignore-buildable",
+               "--ignore-pull-failures",
+               "--include-deps",
+               "app"
+             ]
+
+      assert pull_opts[:env]["SECRET"] == "s3cret"
+
+      # The image the devcontainer's metadata comes from, so it's the one
+      # the build starts from.
+      assert image_pulls(runs) == ["debian:bookworm-slim"]
+
+      # BuildKit pulls every stage's base, and the services the listed
+      # ones depend on are built again from theirs.
+      assert [{build_args, _}] = compose_runs(runs, "build")
+      assert Enum.take(build_args, -4) == ["build", "--pull", "--with-dependencies", "app"]
+
+      initialized = index(runs, &match?({"/bin/sh", _, _}, &1))
+      pulled = index(runs, &compose?(&1, "pull"))
+      base = index(runs, &match?({"docker", ["pull" | _], _}, &1))
+      built = index(runs, &compose?(&1, "build"))
+      assert initialized < pulled and pulled < base and base < built
+
+      assert_received {:log, "info", "Pulling the newest images\n"}
+    end
+
+    test "without runServices, every service the active profiles start", %{
+      params: params,
+      ctx: ctx
+    } do
+      params = params |> pulling() |> update_in([:config], &Map.delete(&1, "runServices"))
+
+      assert {:ok, _} = Devcontainer.up(params, ctx)
+      runs = runs()
+      assert [{pull_args, _}] = compose_runs(runs, "pull")
+      assert List.last(pull_args) == "--ignore-pull-failures"
+      assert [{build_args, _}] = compose_runs(runs, "build")
+      assert Enum.take(build_args, -2) == ["build", "--pull"]
+    end
+
+    test "an image digest pins has nothing newer", %{params: params, ctx: ctx, world: world} do
+      digest = "debian@sha256:" <> String.duplicate("a", 64)
+      File.write!(Path.join(params.workspace, ".devcontainer/Dockerfile"), "FROM #{digest}\n")
+      image = Agent.get(world, & &1.images["debian:bookworm-slim"])
+      Agent.update(world, &put_in(&1, [:images, digest], image))
+
+      assert {:ok, _} = Devcontainer.up(pulling(params), ctx)
+      assert image_pulls(runs()) == []
+    end
+
+    test "a registry it can't reach leaves the images it has", %{
+      params: params,
+      ctx: ctx,
+      world: world
+    } do
+      Agent.update(world, fn state ->
+        state
+        |> put_in([:fail, {:compose, "pull"}], {18, "unexpected: compose crashed\n"})
+        |> put_in([:fail, {:docker, "pull"}], {1, "toomanyrequests: rate limit\n"})
+        |> put_in(
+          [:fail, {:compose, "build --pull"}],
+          {1,
+           "failed to solve: debian:bookworm-slim: failed to resolve source metadata for " <>
+             "docker.io/library/debian:bookworm-slim: toomanyrequests: rate limit\n"}
+        )
+      end)
+
+      assert {:ok, _} = Devcontainer.up(pulling(params), ctx)
+
+      # The build again, from the bases it has.
+      assert [{first, _}, {second, _}] = compose_runs(runs(), "build")
+      assert "--pull" in first
+      refute "--pull" in second
+      assert "--with-dependencies" in second
+
+      logged = collect_logs()
+      assert logged =~ "Couldn't pull the services' images: unexpected: compose crashed"
+      assert logged =~ "Couldn't pull debian:bookworm-slim: toomanyrequests: rate limit"
+      assert logged =~ "Couldn't pull the newest base images"
+    end
+
+    test "a build that fails for another reason fails", %{params: params, ctx: ctx, world: world} do
+      Agent.update(
+        world,
+        &put_in(&1, [:fail, {:compose, "build --pull"}], {1, "ERROR: process \"make\" exit 2\n"})
+      )
+
+      assert Devcontainer.up(pulling(params), ctx) ==
+               {:error,
+                "building the devcontainer's image failed: ERROR: process \"make\" exit 2"}
+
+      assert [_] = compose_runs(runs(), "build")
+    end
+
+    test "the pulls have a time limit of their own", %{params: params, ctx: ctx} do
+      params = %{pulling(params) | timeout: :timer.hours(3)}
+
+      assert {:ok, _} = Devcontainer.up(params, ctx)
+      runs = runs()
+
+      pulls = for {"docker", args, opts} <- runs, "pull" in args, do: opts[:timeout]
+      assert length(pulls) == 2
+      assert Enum.all?(pulls, &(&1 <= :timer.minutes(20)))
+
+      assert [{_, build_opts}] = compose_runs(runs, "build")
+      assert build_opts[:timeout] > :timer.minutes(20)
+    end
+
+    test "without it, nothing is pulled or built that the box has", %{params: params, ctx: ctx} do
+      assert {:ok, _} = Devcontainer.up(params, ctx)
+      runs = runs()
+      assert compose_runs(runs, "pull") == []
+      assert image_pulls(runs) == []
+
+      assert [{build_args, _}] = compose_runs(runs, "build")
+      refute "--pull" in build_args
+      refute "--with-dependencies" in build_args
+    end
+  end
+
+  defp collect_logs(acc \\ "") do
+    receive do
+      {:log, _stream, data} -> collect_logs(acc <> data)
+    after
+      0 -> acc
     end
   end
 

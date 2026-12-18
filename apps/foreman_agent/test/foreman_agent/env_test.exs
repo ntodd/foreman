@@ -1005,6 +1005,33 @@ defmodule ForemanAgent.EnvTest do
       {"devcontainer", params, _} = last_devcontainer()
       assert params.remove_existing
     end
+
+    test "pulls the newest images, with the registry credentials", %{ctx: ctx, config: config} do
+      stub_tools()
+      auth = [%{"host" => "ghcr.io", "username" => "machine", "token" => "ghp_registry"}]
+
+      assert {:ok, _} = Env.run("env.rebuild", payload(%{"registry_auth" => auth}), ctx)
+      {"devcontainer", params, opts} = last_devcontainer()
+      assert params.pull_images
+      assert String.starts_with?(opts[:env]["DOCKER_CONFIG"], config.secrets_root <> "/")
+    end
+
+    # Only a rebuild asks: a start that rebuilds a container below the
+    # feature floor, or a restart that recreates the devcontainer, keeps
+    # the images the environment has.
+    test "nothing else pulls the newest images", %{ctx: ctx} do
+      stub_tools()
+      assert {:ok, _} = Env.run("env.create", payload(), ctx)
+      update_container(&%{&1 | label: nil})
+      assert {:ok, _} = Env.run("env.start", start_payload(), ctx)
+      assert {:ok, _} = Env.run("env.restart", restart_payload("all", []), ctx)
+      assert {:ok, _} = Env.run("env.restart", restart_payload("affected", ["app"]), ctx)
+
+      ups = for {"devcontainer", params, _} <- runs(), do: params
+      assert length(ups) == 4
+      assert Enum.any?(ups, & &1.remove_existing)
+      refute Enum.any?(ups, & &1.pull_images)
+    end
   end
 
   describe "pull and rebuild" do
@@ -1093,6 +1120,7 @@ defmodule ForemanAgent.EnvTest do
 
       assert [up] = up_runs(runs)
       assert up.remove_existing
+      assert up.pull_images
       assert_received {:log, "info", "Fast-forward\n"}
     end
 

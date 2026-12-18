@@ -769,12 +769,12 @@ defmodule ForemanWeb.EnvironmentLive.Show do
               data-confirm={
                 if @env.created_once,
                   do:
-                    "Rebuild #{@env.slug}? Containers are recreated from a fresh build; the workspace, volumes and tailnet identity are kept.",
+                    "Rebuild #{@env.slug}? The newest images are pulled and the containers recreated from a fresh build; the workspace, volumes and tailnet identity are kept.",
                   else: "Rebuild #{@env.slug}? #{fresh_clone_notice()}"
               }
             >
               <%= if @env.created_once do %>
-                Recreates the containers from a fresh build. Keeps the clone as it is, along with volumes and the tailnet identity.
+                Pulls the newest images and recreates the containers from a fresh build. Keeps the clone as it is, along with volumes and the tailnet identity.
               <% else %>
                 {fresh_clone_notice()}
               <% end %>
@@ -788,7 +788,7 @@ defmodule ForemanWeb.EnvironmentLive.Show do
               data-confirm={
                 if @env.created_once,
                   do:
-                    "Pull and rebuild #{@env.slug}? The clone is fast-forwarded to origin/#{@env.branch}, then containers are recreated from a fresh build.",
+                    "Pull and rebuild #{@env.slug}? The clone is fast-forwarded to origin/#{@env.branch}, then the newest images are pulled and the containers recreated from a fresh build.",
                   else: "Pull and rebuild #{@env.slug}? #{fresh_clone_notice()}"
               }
             >

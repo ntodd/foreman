@@ -35,6 +35,7 @@ defmodule ForemanAgent.Devcontainer do
           optional(:scratch_dir) => Path.t(),
           optional(:local_feature_roots) => [Path.t()],
           optional(:control) => (-> Control.t()),
+          optional(:pull_images) => boolean(),
           workspace: Path.t(),
           config_path: Path.t(),
           config: map(),
@@ -65,6 +66,10 @@ defmodule ForemanAgent.Devcontainer do
   @build_prefix "docker-compose.devcontainer.build"
   @start_prefix "docker-compose.devcontainer.containerFeatures"
   @default_stage "dev_container_auto_added_stage_label"
+  # A registry that's down or slow can't hold a rebuild up for longer.
+  @refresh_timeout :timer.minutes(20)
+  # How BuildKit says it couldn't get an image from its registry.
+  @pull_failure ~r/failed to resolve source metadata|failed to copy:/
   @max_dockerfile 1_000_000
 
   @doc """
@@ -83,6 +88,9 @@ defmodule ForemanAgent.Devcontainer do
       that a feature named by a path may be in
     * `:id_labels` - `name=value` labels that mark the devcontainer's container
     * `:remove_existing` - whether to replace a container that exists
+    * `:pull_images` - pull the newest of every image the environment
+      uses (`refresh/1`), so a tag that has moved moves the environment
+      with it. False unless given
     * `:lockfile` - whether to keep `devcontainer-lock.json` next to the config
     * `:dotfiles` - `%{repository:, install_command:, target_path:}` or nil
     * `:skip_post_create` - bring the container up without running its
@@ -116,6 +124,7 @@ defmodule ForemanAgent.Devcontainer do
          {:ok, service} <- service(state, compose),
          project = project_name(state, compose),
          state = Map.merge(state, %{compose: compose, service: service, project: project}),
+         :ok <- refresh(state),
          {:ok, container} <- find_container(state),
          {:ok, container} <- remove(state, container),
          {:ok, container} <- ensure_running(state, container),
@@ -438,6 +447,70 @@ defmodule ForemanAgent.Devcontainer do
     end
   end
 
+  # -- the newest images ---------------------------------------------------
+
+  # A rebuild (`:pull_images`) pulls the newest of every image the
+  # environment uses, so a tag that has moved, like :latest, moves the
+  # environment with it. This runs after the initialize command, on the
+  # compose project the build and the start use. Compose pulls the
+  # services' own images, and `up` then recreates a container whose image
+  # changed; the build pulls the images the Dockerfiles start from
+  # (`compose_build/2`), which BuildKit reads as it builds. Compose's
+  # `pull_policy` applies, and an image pinned by digest has nothing
+  # newer. Best effort: an image that can't be pulled stays as it is.
+  defp refresh(%{params: %{pull_images: true}} = state) do
+    state.ctx.log.("info", "Pulling the newest images\n")
+
+    services =
+      case run_services(state) do
+        [] -> []
+        listed -> ["--include-deps" | listed]
+      end
+
+    args =
+      ["compose", "--project-name", state.project] ++
+        file_args(compose_files(state)) ++
+        ["pull", "--quiet", "--ignore-buildable", "--ignore-pull-failures"] ++ services
+
+    try_pull(state, args, "docker compose pull", "the services' images")
+  end
+
+  defp refresh(_state), do: :ok
+
+  # The image a Dockerfile's devcontainer metadata and user are read from,
+  # pulled so it's the one the build starts from.
+  defp refresh_base(%{params: %{pull_images: true}} = state, ref) do
+    if String.contains?(ref, "@"),
+      do: :ok,
+      else: try_pull(state, ["pull", "--quiet", ref], "docker pull", ref)
+  end
+
+  defp refresh_base(_state, _ref), do: :ok
+
+  # A registry that's down or slow neither fails the rebuild nor holds it
+  # up for longer than @refresh_timeout.
+  defp try_pull(state, args, label, what) do
+    state = %{state | deadline: min(state.deadline, now() + @refresh_timeout)}
+
+    opts = [
+      label: label,
+      timed_out: "it took longer than #{div(@refresh_timeout, 60_000)} minutes"
+    ]
+
+    case run(state, docker(state), args, opts, & &1) do
+      {:ok, %{status: 0}} -> :ok
+      {:ok, %{output: output}} -> pull_failed(state, what, Logged.last_lines(output))
+      {:error, message} -> pull_failed(state, what, message)
+    end
+  end
+
+  defp pull_failed(state, what, reason) do
+    state.ctx.log.("info", "Couldn't pull #{what}: #{reason}\n")
+    :ok
+  end
+
+  defp now, do: System.monotonic_time(:millisecond)
+
   # -- the container -------------------------------------------------------
 
   defp find_container(state) do
@@ -677,24 +750,58 @@ defmodule ForemanAgent.Devcontainer do
     )
   end
 
+  # A rebuild's build pulls the image each stage starts from, and builds
+  # the services the listed ones depend on again too (`up` would take the
+  # image one has). If the registry can't be reached, it builds from the
+  # images the environment has.
   defp compose_build(state, override) do
     state.ctx.log.("info", "Building the devcontainer's image\n")
+    pull? = state.params[:pull_images] == true
+
+    case run_build(state, override, pull?) do
+      {:failed, output} when pull? ->
+        if Regex.match?(@pull_failure, output) do
+          state.ctx.log.(
+            "info",
+            "Couldn't pull the newest base images; building from the ones the environment has\n"
+          )
+
+          state |> run_build(override, false) |> built()
+        else
+          built({:failed, output})
+        end
+
+      result ->
+        built(result)
+    end
+  end
+
+  defp run_build(state, override, pull?) do
+    services =
+      case {run_services(state), state.params[:pull_images] == true} do
+        {[], _} -> []
+        {listed, true} -> ["--with-dependencies" | listed]
+        {listed, false} -> listed
+      end
 
     args =
       ["compose", "--project-name", state.project] ++
-        file_args(compose_files(state) ++ [override]) ++ ["build"] ++ run_services(state)
+        file_args(compose_files(state) ++ [override]) ++
+        ["build"] ++ if(pull?, do: ["--pull"], else: []) ++ services
 
     case run(state, docker(state), args, [label: "docker compose build", keep: 262_144], & &1) do
-      {:ok, %{status: 0}} ->
-        :ok
-
-      {:ok, %{output: output}} ->
-        {:error, "building the devcontainer's image failed: #{Logged.last_lines(output)}"}
-
-      {:error, message} ->
-        {:error, message}
+      {:ok, %{status: 0}} -> :ok
+      {:ok, %{output: output}} -> {:failed, output}
+      {:error, message} -> {:error, message}
     end
   end
+
+  defp built(:ok), do: :ok
+
+  defp built({:failed, output}),
+    do: {:error, "building the devcontainer's image failed: #{Logged.last_lines(output)}"}
+
+  defp built({:error, message}), do: {:error, message}
 
   # What the features go on top of: the stage to extend, who it runs as,
   # and the metadata of the image under it.
@@ -720,7 +827,8 @@ defmodule ForemanAgent.Devcontainer do
       base_image =
         Dockerfile.find_base_image(parsed, service_build.args, service_build.target, platform)
 
-      with {:ok, image} <- if(base_image, do: image_details(state, base_image), else: {:ok, %{}}) do
+      with :ok <- if(base_image, do: refresh_base(state, base_image), else: :ok),
+           {:ok, image} <- if(base_image, do: image_details(state, base_image), else: {:ok, %{}}) do
         image_env =
           for pair <- get_in(image, ["Config", "Env"]) || [],
               [key, value] <- [String.split(pair, "=", parts: 2)],

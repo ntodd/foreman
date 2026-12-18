@@ -108,9 +108,26 @@ Every environment builds with the Docker in its own VM, so nothing is
 shared between environments: a second copy of a repo pulls its images
 and builds from scratch, as the first did. Within an environment, a
 rebuild reuses that environment's cache and rebuilds from the first
-layer whose files changed. It recreates the containers but doesn't
-refetch a base image tag that has moved, so pin base images rather than
-relying on `:latest`.
+layer whose files changed.
+
+**Rebuild** and **Pull and rebuild** pull the newest version of every
+image the environment uses: the services' `image:` tags and the images
+their Dockerfiles start from (every stage's `FROM`). A tag that has
+moved, like `:latest`, moves the environment with it, without a PR to
+the repo. A sidecar on a new image gets a new container; its named
+volumes stay. An image pinned by digest (`image@sha256:...`) stays as
+it is, as does a service with `pull_policy: never` (or `missing`,
+unless its tag is `latest`), and one that can't be pulled, such as when
+the registry is down or rate-limits the box; the operation log says
+which. A service with `pull_policy: always` needs its registry on every
+start, a rebuild included. Start, stop and restart never pull an image
+the environment already has.
+
+If a Dockerfile starts from an image another service builds, name that
+service as a build context, as Compose asks
+(`additional_contexts: {base: "service:base"}`, then `FROM base`). With
+only the image's tag in `FROM`, a rebuild takes the registry's image of
+that name if there is one, rather than the one the other service built.
 
 The cache lives on the environment's data disk and grows until it's
 pruned. **Prune** on the box's page prunes Docker in every running
