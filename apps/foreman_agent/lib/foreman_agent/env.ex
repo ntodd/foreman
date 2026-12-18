@@ -66,7 +66,10 @@ defmodule ForemanAgent.Env do
   @spec run(String.t(), map(), ctx()) ::
           {:ok, map()} | {:error, String.t()} | {:error, String.t(), map()}
   def run("env.create", p, ctx), do: up(p, ctx, rebuild: false)
-  def run("env.rebuild", p, ctx), do: up(p, ctx, rebuild: true)
+  # A rebuild takes the newest of every image the environment uses
+  # (ForemanAgent.Devcontainer's `:pull_images`); nothing else pulls an
+  # image the environment has.
+  def run("env.rebuild", p, ctx), do: up(p, ctx, rebuild: true, pull_images: true)
   def run("env.start", p, ctx), do: start(p, ctx, node_id: true)
   def run("env.stop", p, ctx), do: stop(p, ctx)
   def run("env.restart", p, ctx), do: restart(p, ctx)
@@ -1060,6 +1063,7 @@ defmodule ForemanAgent.Env do
         local_feature_roots: [Path.join(config_dir(spec.config_path), ".foreman")],
         id_labels: ["foreman.env_id=#{spec.env_id}"],
         remove_existing: opts[:rebuild] == true,
+        pull_images: opts[:pull_images] == true,
         skip_post_create: opts[:skip_post_create] == true,
         lockfile: lockfile?(paths.clone, spec.config_path),
         dotfiles: Map.get(spec, :dotfiles),

@@ -78,7 +78,7 @@ overrides in your settings.
 | When you want to… | What to do |
 | --- | --- |
 | Free up the box | **Stop** shuts down the VM and keeps the clone and volumes. **Actions → Suspend** also saves memory to disk so **Start** can resume running processes. |
-| Pick up devcontainer changes | **Rebuild** recreates containers and keeps the workspace and named volumes. **Pull and rebuild** checks for uncommitted or unpushed work before fast-forwarding the branch and rebuilding. |
+| Pick up devcontainer changes | **Rebuild** pulls the newest images, recreates containers and keeps the workspace and named volumes. **Pull and rebuild** checks for uncommitted or unpushed work before fast-forwarding the branch and rebuilding. |
 | Speed up repeated builds | An admin can build a **prebuild** on the repo page. New environments on that box and default branch can reuse the cached images. [How prebuilds work](docs/architecture.md#prebuilds) |
 | Change a secret | Set it for the owner, repo, user, or environment, in increasing order of precedence. Values are encrypted at rest. New login shells pick up a change immediately. **Restart affected** applies it to the services that use it. |
 | Give a VM more memory or CPU | Open **Resources → Edit**, save the limits, then **Stop** and **Start**. The box page shows actual usage alongside provisioned capacity. |
