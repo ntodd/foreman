@@ -2,6 +2,27 @@
 
 What's new and what's fixed in each Foreman release. Each version's GitHub release starts with its entry here, followed by the protocol it speaks and the migrations it runs. [Upgrading](docs/setup/upgrading.md) covers how to upgrade.
 
+## 0.9.5 (2026-12-21)
+
+### New
+
+- **Rebuilds pull the newest images.** Rebuild and Pull and rebuild now pull the newest version of every image the environment uses, and the base images its Dockerfiles build from, before they recreate its containers. An environment on a tag like `:latest` gets whatever that tag points to now. Start, stop, restart and create keep the images they have. If a pull fails, the agent logs it and the rebuild carries on with the images the environment already has. (#524)
+
+### Fixed
+
+- An environment that moved live or suspended could hang in `stopping` days later, with `EXT4-fs error (device vdc) ... checksumming directory block` in its VM's log. The VM still had the agent disk from the box it left cached, but each box built its own agent disk, so the new box's disk didn't match. Every box now builds the same agent disk for the same release, and an environment only moves with its memory when the other box's agent disk matches the one its VM booted with. Otherwise it moves without its memory. (#517)
+- Updated phoenix to 1.8.18, phoenix_live_view to 1.2.18, postgrex to 0.23.1, mint to 1.12.1, hpax to 1.1.1, decimal to 3.2.1 and oban_web to 2.13.4 for security advisories, including a cross-site scripting bug in phoenix_live_view (EEF-CVE-2026-144442). (#518, #520, #524)
+
+### Upgrading
+
+- Protocol 14 (0.9.4 spoke 13). Upgrade the control plane before the boxes. Once boxes run 0.9.5 agents, the control plane can't go back to an older release.
+- One migration runs on boot. Back up first.
+- Upgrade when no environment is moving with its memory.
+- Until a box runs the 0.9.5 agent, environments move on and off it without their memory. A VM that started before its box got the 0.9.5 agent also moves without its memory until it's stopped and started once.
+- Stop and start any environment that has moved live or suspended since 0.9.0 and hasn't been stopped since. It's still running with the old box's agent disk cached, which is what causes the hang above.
+- Moving with memory needs e2fsprogs 1.47.1 or later and the same `foreman` user and group ids on both boxes. A box on e2fsprogs 1.47.0 builds a different agent disk every time, so its environments always move without their memory.
+- A rebuild only pulls once the VM runs the 0.9.5 agent. A plain Rebuild on an updated box restarts the VM on the new agent first, so it pulls. Pull and rebuild on a VM that started before the update doesn't pull until you Rebuild or stop and start it.
+
 ## 0.9.4 (2026-12-03)
 
 ### New
