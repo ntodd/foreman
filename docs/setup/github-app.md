@@ -77,7 +77,9 @@ environments get them with their next token, at the next start or
 within four hours.
 
 After creating it, GitHub sends you to install it. Pick the repos (or
-all of them); Foreman syncs as soon as you come back.
+all of them); Foreman syncs as soon as you come back. After setup, it
+does that only for an admin. If anyone else installs the app, the repos
+show up at the next poll.
 
 The app's credentials (client secret, private key) are stored encrypted
 in the database. To manage them yourself instead, create the app by hand

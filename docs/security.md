@@ -75,7 +75,9 @@ gaps" section is the place to start.
 - Secrets are write-only: the UI and every context function return
   secrets without values. The audit log records names, never values.
 - First run: until a GitHub App exists, `/setup` needs a one-time
-  token printed in the boot log.
+  token printed in the boot log. The page GitHub sends people to after
+  installing the app starts a repo sync only for an admin or for the
+  browser that entered that token.
 
 ### Agents and the control plane
 
