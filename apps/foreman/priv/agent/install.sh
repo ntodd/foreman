@@ -17,11 +17,12 @@
 # Docker on the box) keeps Docker's default bridge, where image builds
 # run, off the tailnet. --default-bridge-reaches-tailnet leaves the
 # default bridge out, for a box whose other containers need the tailnet
-# there. --block-lan keeps environments off this box's LAN too (DNS to
-# their resolvers aside); by default they reach it, and --no-block-lan
-# goes back to that. --vm-subnet A.B gives VMs addresses from A.B.0.0/16
-# instead of 10.250.0.0/16. A re-run keeps the last run's --block-lan and
-# --vm-subnet unless it's given them.
+# there. Environments are kept off the private networks this box can
+# reach too (RFC 1918 addresses, DNS to their resolvers aside).
+# --allow-lan lets them in, for a box whose environments need something
+# there, and --block-lan goes back to the default. --vm-subnet A.B gives
+# VMs addresses from A.B.0.0/16 instead of 10.250.0.0/16. A re-run keeps
+# the last run's --allow-lan and --vm-subnet unless it's given others.
 #
 # Needs: systemd, nftables, iproute2, e2fsprogs and KVM (/dev/kvm; a box
 # that is itself a VM needs nested virtualization). amd64 only for now.
@@ -34,8 +35,8 @@ FOREMAN_URL="__FOREMAN_URL__"
 TOKEN=""
 REENROLL=""
 DEFAULT_BRIDGE_FILTER=1
-BLOCK_LAN=""
-BLOCK_LAN_SET=""
+ALLOW_LAN=""
+ALLOW_LAN_SET=""
 VM_SUBNET=10.250
 VM_SUBNET_SET=""
 IDENTITY=/var/lib/foreman-agent/identity.json
@@ -49,8 +50,9 @@ while [ $# -gt 0 ]; do
     --url) FOREMAN_URL="$2"; shift 2 ;;
     --reenroll) REENROLL=1; shift ;;
     --default-bridge-reaches-tailnet) DEFAULT_BRIDGE_FILTER=""; shift ;;
-    --block-lan) BLOCK_LAN=1; BLOCK_LAN_SET=1; shift ;;
-    --no-block-lan) BLOCK_LAN=""; BLOCK_LAN_SET=1; shift ;;
+    # --no-block-lan is what it was called when the LAN was open by default.
+    --allow-lan | --no-block-lan) ALLOW_LAN=1; ALLOW_LAN_SET=1; shift ;;
+    --block-lan) ALLOW_LAN=""; ALLOW_LAN_SET=1; shift ;;
     --vm-subnet) VM_SUBNET="$2"; VM_SUBNET_SET=1; shift 2 ;;
     *) echo "unknown option: $1" >&2; exit 64 ;;
   esac
@@ -61,11 +63,21 @@ fail() { echo "foreman: $*" >&2; exit 1; }
 [ "$(id -u)" -eq 0 ] || fail "run this as root (sudo)"
 
 # What the last run was given, unless this one says otherwise: the box
-# page's command to re-run this script doesn't know them.
+# page's command to re-run this script doesn't know them. Only ALLOW_LAN=1
+# opens the LAN. The script used to write BLOCK_LAN=0 on every box that
+# didn't pass --block-lan, so that isn't a choice anyone made.
+lan_was_open=""
 if [ -r "$SETTINGS" ]; then
-  prev_block_lan=$(sed -n 's/^BLOCK_LAN=\([01]\)$/\1/p' "$SETTINGS")
+  prev_allow_lan=$(sed -n 's/^ALLOW_LAN=//p' "$SETTINGS")
+  prev_block_lan=$(sed -n 's/^BLOCK_LAN=//p' "$SETTINGS")
   prev_vm_subnet=$(sed -n 's/^VM_SUBNET=\([0-9.]*\)$/\1/p' "$SETTINGS")
-  if [ -z "$BLOCK_LAN_SET" ] && [ "$prev_block_lan" = 1 ]; then BLOCK_LAN=1; fi
+  if [ -z "$ALLOW_LAN_SET" ]; then
+    if [ "$prev_allow_lan" = 1 ]; then
+      ALLOW_LAN=1
+    elif [ -z "$prev_allow_lan" ] && [ "$prev_block_lan" = 0 ]; then
+      lan_was_open=1
+    fi
+  fi
   if [ -z "$VM_SUBNET_SET" ] && [ -n "$prev_vm_subnet" ]; then VM_SUBNET=$prev_vm_subnet; fi
 fi
 
@@ -285,11 +297,12 @@ umask 022
 set -- "$staged"/lib/foreman_agent-*/priv/firewall/foreman.nft
 [ -f "$1" ] || fail "the agent release has no firewall rules"
 rules=$1
-# --block-lan keeps the lines marked for it; by default they go.
-if [ -n "$BLOCK_LAN" ]; then
-  sed 's/ # block-lan$//' "$rules" > /etc/foreman-agent/firewall.nft.src
-else
+# The rules block private networks as they ship; --allow-lan takes out the
+# lines marked for that.
+if [ -n "$ALLOW_LAN" ]; then
   sed '/# block-lan$/d' "$rules" > /etc/foreman-agent/firewall.nft.src
+else
+  sed 's/ # block-lan$//' "$rules" > /etc/foreman-agent/firewall.nft.src
 fi
 set -- /etc/foreman-agent/firewall.nft.src
 # A box without Docker has no default bridge to filter.
@@ -356,14 +369,14 @@ mv /etc/foreman-agent/firewall.nft.new /etc/foreman-agent/firewall.nft
 # while the rules are loaded.
 rm -f /etc/foreman-agent/firewall.nft.src
 if [ -n "$DEFAULT_BRIDGE_FILTER" ] || [ -n "$no_docker" ]; then bridge_mode=filtered; else bridge_mode=reaches_tailnet; fi
-if [ -n "$BLOCK_LAN" ]; then block_lan_setting=1; else block_lan_setting=0; fi
+if [ -n "$ALLOW_LAN" ]; then block_lan_setting=0; else block_lan_setting=1; fi
 printf 'source_sha256=%s\ndefault_bridge=%s\nblock_lan=%s\n' "$(sha256sum < "$rules" | cut -d' ' -f1)" "$bridge_mode" "$block_lan_setting" \
   > /etc/foreman-agent/firewall.info
 chmod 0644 /etc/foreman-agent/firewall.info
 
 # Loads the rules with what the guests' table fills in at load time: the
-# resolvers guests are given (which --block-lan still lets them reach;
-# vmctl keeps the list) and the box's Docker bridge networks (which guests
+# resolvers guests are given (which they reach wherever they are; vmctl
+# keeps the list) and the box's Docker bridge networks (which guests
 # never reach, whatever their bridges are named). Both come from files, so
 # putting the rules back never waits on vmctl or Docker; the Docker list
 # is refreshed after the load, and kept as it was when Docker can't say.
@@ -489,9 +502,19 @@ POOL=$VM_SUBNET
 STATE=/var/lib/foreman-vmctl
 EOF
 chmod 0644 /etc/foreman-agent/vmctl.conf
-printf '# Written by install.sh: a re-run keeps these unless it is given others.\nBLOCK_LAN=%s\nVM_SUBNET=%s\n' \
-  "$block_lan_setting" "$VM_SUBNET" > "$SETTINGS"
+# BLOCK_LAN is for the install script of a control plane rolled back to
+# before ALLOW_LAN: that one opens the LAN unless it finds BLOCK_LAN=1.
+printf '# Written by install.sh: a re-run keeps these unless it is given others.\nALLOW_LAN=%s\nBLOCK_LAN=%s\nVM_SUBNET=%s\n' \
+  "$((1 - block_lan_setting))" "$block_lan_setting" "$VM_SUBNET" > "$SETTINGS"
 chmod 0644 "$SETTINGS"
+# vmctl writes the resolvers guests are given when it starts a VM. A box
+# whose VMs all moved to it from another has started none: they use this
+# box's, which are the same ones on a shared network, and with the LAN
+# blocked they'd have no DNS without the list.
+if [ ! -s /var/lib/foreman-vmctl/guest-dns ]; then
+  dns=$(echo resolvers | sh /etc/foreman-agent/vmctl | sed -n 's/^ok //p')
+  if [ -n "$dns" ]; then printf '%s\n' "$dns" > /var/lib/foreman-vmctl/guest-dns; fi
+fi
 
 # The parent limit applies to all VMs together, including prebuilds. Local
 # overrides in foreman.slice.d survive installer reruns.
@@ -677,6 +700,12 @@ rm -f "$probe" "$probe.copy"
 
 if [ -d /srv/foreman/envs ] && [ -n "$(ls -A /srv/foreman/envs 2>/dev/null)" ]; then
   echo "foreman: environments from before VMs are still in /srv/foreman/envs and Docker; push their work, then destroy and recreate them in Foreman"
+fi
+
+if [ -n "$ALLOW_LAN" ]; then
+  echo "foreman: environments can reach this box's private networks (--allow-lan); --block-lan turns that off"
+elif [ -n "$lan_was_open" ]; then
+  echo "foreman: environments on this box could reach its private networks, which used to be the default; they're blocked now. If yours need something there, run this again with --allow-lan"
 fi
 
 if [ -z "$enroll" ]; then

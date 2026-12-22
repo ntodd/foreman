@@ -51,7 +51,9 @@ What still applies:
 - A container made by Foreman 0.8.3 or earlier keeps the limit it was made
   with. If its VM is later made smaller than that limit, starting it fails
   with Docker's `range of CPUs` error. **Rebuild** once to clear it.
-- The network: the internet, and the box's LAN unless the box blocks it.
+- The network: the internet, and the box's LAN only if the box was
+  installed with `--allow-lan`
+  ([personal.md](personal.md#letting-environments-reach-the-lan)).
   Not the box itself, not other environments, and not the tailnet except
   through the environment's own node.
 - Bind mounts of host paths outside the workspace bind the VM's paths,

@@ -495,6 +495,27 @@ defmodule ForemanWeb.PagesTest do
            )
   end
 
+  # The install script blocks private networks unless the box opted in,
+  # and the control plane can't tell a choice from the old default.
+  test "a box that lets environments reach its LAN is told a re-run can block it", %{
+    conn: conn,
+    user: user
+  } do
+    for {name, block_lan, warned} <- [{"open", false, true}, {"shut", true, false}] do
+      box =
+        box_fixture(
+          owner_user_id: user.id,
+          name: name,
+          firewall: "outdated",
+          firewall_block_lan: block_lan
+        )
+
+      {:ok, view, _html} = live(conn, ~p"/boxes/#{box.id}")
+      assert has_element?(view, "#box-firewall-alert", "Run the install command")
+      assert has_element?(view, "#box-firewall-alert", "--allow-lan") == warned
+    end
+  end
+
   test "a box with other firewall rules than its agent's is told to re-run the install", %{
     conn: conn,
     user: user

@@ -275,7 +275,7 @@ jobs:
         with:
           node-version: "22"
       - name: ShellCheck
-        run: shellcheck -s sh guest/build.sh guest/rootfs/usr/local/lib/foreman-guest/* e2e/guest/run.sh e2e/vmctl/test.sh apps/foreman_agent/priv/vm/guest-forward apps/foreman_agent/priv/vm/vmctl features/src/foreman/install.sh features/src/foreman/scripts/* apps/foreman/priv/agent/install.sh apps/foreman/priv/agent/vm.sh apps/foreman/priv/flatcar/*.sh apps/foreman_agent/rel/tools/bundle.sh scripts/publish-agent-release.sh e2e/*.sh e2e/firewall/test.sh e2e/linux/run.sh e2e/flatcar/run.sh e2e/linux/bin/gh docker/foreman-update e2e/updater/run.sh e2e/vm/fake-reboot
+        run: shellcheck -s sh guest/build.sh guest/rootfs/usr/local/lib/foreman-guest/* e2e/guest/run.sh e2e/vmctl/test.sh apps/foreman_agent/priv/vm/guest-forward apps/foreman_agent/priv/vm/vmctl features/src/foreman/install.sh features/src/foreman/scripts/* apps/foreman/priv/agent/install.sh apps/foreman/priv/agent/vm.sh apps/foreman/priv/flatcar/*.sh apps/foreman_agent/rel/tools/bundle.sh scripts/publish-agent-release.sh e2e/*.sh e2e/firewall/test.sh e2e/firewall/install-test.sh e2e/linux/run.sh e2e/flatcar/run.sh e2e/linux/bin/gh docker/foreman-update e2e/updater/run.sh e2e/vm/fake-reboot
       - run: shellcheck -a -x -s sh e2e/vm/run.sh e2e/moves/run.sh
       - name: Test installer file ownership
         run: sudo sh e2e/flatcar/installer-files-test.sh
@@ -330,7 +330,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/crew-docker
-      - name: Test the rules
+      - name: Test the rules, and the LAN policy the installer gives a box
         run: |
           trap 'docker rm -f "$RUN" >/dev/null 2>&1; docker network rm "${RUN}_default" >/dev/null 2>&1 || true' EXIT
           sh e2e/crew-cache.sh firewall > "$RUNNER_TEMP/firewall-cache.yml"
@@ -348,6 +348,10 @@ jobs:
           docker cp apps/foreman_agent/priv/vm/guest-forward "$RUN":/guest-forward
           docker exec "$RUN" sh -c 'for _ in $(seq 60); do docker info >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1'
           docker exec "$RUN" apk add -q nftables iproute2 bash
+          docker cp e2e/firewall/install-test.sh "$RUN":/install-test.sh
+          docker cp apps/foreman/priv/agent/install.sh "$RUN":/install.sh
+          docker cp apps/foreman_agent/priv "$RUN":/agent-priv
+          docker exec "$RUN" sh /install-test.sh /install.sh /agent-priv
           docker exec -e FWTEST_IMAGE=public.ecr.aws/docker/library/busybox:1.37-musl "$RUN" sh /test.sh /foreman.nft /guest-forward
 
   images:

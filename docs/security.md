@@ -189,9 +189,10 @@ the box.
 - Each VM has its own copy of the guest's root disk and its own data
   disk. The agent disk (the box's agent release) is shared and
   read-only.
-- A guest reaches the internet and, unless the box was installed with
-  `--block-lan`, the box's LAN, and nothing else: not the box, not
-  another guest, not the tailnet as the box. See
+- A guest reaches the internet and nothing else: not the box, not
+  another guest, not the tailnet as the box, and not the private
+  networks the box can reach unless it was installed with `--allow-lan`.
+  See
   [Environments and the tailnet](#environments-and-the-tailnet).
 
 ### Flatcar boxes
@@ -356,7 +357,11 @@ table for guests, `inet foreman_guests`, that works on each VM's tap
 - the firewall blocks IPv4 link-local destinations, including HTTP to cloud
   instance metadata. It also blocks Azure's platform address (168.63.129.16).
   Configured resolvers can receive DNS on TCP and UDP port 53.
-- `install.sh --block-lan` extends that policy to RFC 1918 addresses
+- the firewall blocks private networks too: every RFC 1918 address, on the
+  box's own LAN or routed beyond it, again except for DNS to configured
+  resolvers. `install.sh --allow-lan` opens them to every environment on
+  the box, and nothing else on this list changes. A connection a guest
+  has open there ends when the block is loaded
 
 Destroying a VM removes its tap before clearing connection tracking for its guest
 address. If the box lacks `conntrack` or cannot confirm the cleanup, it reserves
@@ -373,9 +378,13 @@ reports whether the firewall is loaded, and from the rules it ships
 with, when it joins and whenever that changes; the control plane flags
 a box without it. Something that flushes the box's whole ruleset
 removes the firewall until its timer loads it again (within 15
-seconds), and in that window nothing keeps guests in. A machine on the
-LAN that an environment can reach and that connects onward (a proxy,
-say) connects with its own access, tailnet included.
+seconds), and in that window nothing keeps guests in. On a box with
+`--allow-lan`, a machine on the LAN that connects onward (a proxy, say)
+does it with its own access, tailnet included.
+
+In 0.9.5 and earlier the LAN was open unless a box was installed with
+`--block-lan`. Those boxes stay open until the install script runs on
+them again ([upgrading.md](setup/upgrading.md#blocking-the-lan-on-existing-boxes)).
 
 Tailscale runs in userspace mode, without a TUN device or `NET_ADMIN`.
 In that mode it delivers tailnet connections to `127.0.0.1:<port>` in
@@ -451,14 +460,18 @@ These are accepted for now, or need someone to try them:
     but a malicious dependency, or a coding agent following injected
     instructions, gets the same power. Branch protection and rulesets
     still apply, because the token acts as the user.
-13. **Environments reach the internet and the LAN.** (Before
+13. **Environments reach the internet, and the LAN if you allow it.** (Before
     environment VMs this gap was the shared kernel: environments ran on
     the box's Docker, and a container escape landed on the box. Each
     environment now has its own kernel, and an escape lands in its own
     VM; 17 covers what's between a VM and the box.) Treat code in an
     environment (including coding agents) as able to reach anything on
-    the internet and, unless the box was installed with `--block-lan`,
-    on the box's LAN. The firewall always blocks HTTP to link-local
+    the internet and, on a box installed with `--allow-lan`, anything on
+    the private networks the box can reach. That option is for the whole
+    box: it can't be given to one environment or limited to one address.
+    A LAN that uses public addresses isn't covered by the block, and the
+    resolvers a guest is given can carry data out in DNS queries. The
+    firewall always blocks HTTP to link-local
     instance metadata. Most devcontainer images give their user passwordless sudo,
     and privileged containers are allowed, so assume root in the VM. The
     box itself, other environments and the tailnet as the box are kept
@@ -593,7 +606,7 @@ These are accepted for now, or need someone to try them:
 - From inside an environment, as root in its VM (that's the starting
   point): reach the box, another VM or the tailnet over the network (a
   spoofed source address, IPv6, DNS to the box or MagicDNS, the LAN on a
-  box with `--block-lan`, a published port); get the box's agent to act
+  box without `--allow-lan`, a published port); get the box's agent to act
   on something the guest sent (oversized or malformed frames, events
   for another operation, inventory or ports for another environment, a
   hello that never comes); get out through Cloud Hypervisor's devices

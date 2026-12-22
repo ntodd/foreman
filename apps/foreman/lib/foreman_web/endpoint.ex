@@ -55,6 +55,7 @@ defmodule ForemanWeb.Endpoint do
     parsers: [:urlencoded, :multipart, :json],
     pass: ["*/*"],
     length: 2_000_000,
+    file_length: 2_000_000,
     json_decoder: Phoenix.json_library()
 
   plug :wire_method

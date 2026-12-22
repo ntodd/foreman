@@ -203,7 +203,7 @@ its reboot alert, and offers no Reboot). A box whose agent reports no
 firewall, or older rules than the agent ships with, gets an alert on
 its page and its cards, and one whose VM helper is missing or too old
 says it can't run environments. Run the install command on it again;
-an enrolled box keeps its identity, LAN policy and VM subnet. Repeat
+an enrolled box keeps its identity, `--allow-lan` and VM subnet. Repeat
 `--default-bridge-reaches-tailnet` if you enabled it, and `--url`
 if the box uses a different control plane address.
 
@@ -215,6 +215,35 @@ Upgrade the control plane before agents, which following does for you:
 the control plane usually accepts agents on its protocol and the one
 before, but an older control plane refuses newer agents. 0.6.0 is the
 exception; see [Moving to environment VMs](#moving-to-environment-vms).
+
+### Blocking the LAN on existing boxes
+
+In 0.9.5 and earlier, environments could reach the box's LAN, and any private
+network routed from it, unless the box was installed with `--block-lan`.
+Now they can't unless it's installed with `--allow-lan`. An agent update
+doesn't change a box's firewall, so run the install command above on every
+box. Until you do, the LAN stays open there, and once its agent has
+updated, its page says its firewall rules differ from its agent's.
+
+Before you run it, check whether your environments use anything on a
+private address: a git server, a registry or package mirror, a database,
+an API. If they do, add `--allow-lan`
+([personal.md](personal.md#letting-environments-reach-the-lan)):
+
+```sh
+curl -fsSL https://desktop.tail1234.ts.net/agent/install.sh | sudo sh -s -- --allow-lan
+```
+
+- The block applies at once, to running environments too, and ends the
+  connections they have open to private addresses. DNS to the box's
+  resolvers keeps working.
+- The script never recorded whether an open LAN was a choice, so a box
+  that was installed with `--no-block-lan` has to be given `--allow-lan`
+  once as well. The script says when it blocks a LAN that was open. A box
+  installed with `--block-lan` stays blocked.
+- A laptop on the same LAN as a box may reach its environments through a
+  Tailscale relay afterwards
+  ([tailscale.md](tailscale.md#boxes-on-the-tailnet)).
 
 ### Coming from `docker run`
 
@@ -285,7 +314,7 @@ The steps:
    environments on the box, is the easy time. Copy out anything you still
    need from the old clones in `/srv/foreman/envs` first: the new mount
    hides them.
-5. **Run the install script on every box**, with `--block-lan` or
+5. **Run the install script on every box**, with `--allow-lan` or
    `--vm-subnet` if you want them, and `--default-bridge-reaches-tailnet`
    if the box had it:
 
@@ -469,7 +498,8 @@ the update fails (often with `TLS client alert: Bad Certificate`) and
 rolls back. Reinstall it once by hand with the same `--url` it was
 installed with. Repeat `--default-bridge-reaches-tailnet` if enabled.
 For boxes installed before preferences were saved in `install.conf`,
-pass any custom LAN policy and VM subnet on this first rerun.
+pass `--allow-lan` (if you want it) and any custom VM subnet on this first
+rerun.
 
 ```sh
 curl -fsSL http://127.0.0.1:4000/agent/install.sh | sudo sh -s -- --url http://127.0.0.1:4000

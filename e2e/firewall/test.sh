@@ -183,6 +183,26 @@ if [ -n "$guest_forward" ]; then
   ip netns exec fwtest-lan ip link set lan0 up
   lan_ip=192.168.77.2
   listen lan fwtest-lan "$lan_ip" 8086
+  # Private networks behind a router on the LAN, one in each RFC 1918
+  # range, and an address just outside them.
+  routed="10.77.0.2 172.16.77.2 172.31.77.2 192.168.88.2"
+  outside=172.32.77.2
+  for address in $routed $outside; do
+    ip netns exec fwtest-lan ip addr add "$address/32" dev lan0
+    ip route add "$address/32" via "$lan_ip" dev fwtest-lan0
+    listen "routed-$address" fwtest-lan "$address" 8086
+  done
+  # A resolver on the LAN: DNS over TCP and UDP, and the same server on
+  # another UDP port.
+  listen landns fwtest-lan "$lan_ip" 53
+  echo "fwtest.example 192.0.2.1" > "$work/dnsd.conf"
+  for port in 53 5354; do
+    ip netns exec fwtest-lan "$nc_bin" dnsd -c "$work/dnsd.conf" -i "$lan_ip" -p "$port" >/dev/null 2>&1 &
+    echo $! > "$work/dnsd$port.pid"
+  done
+  g0_resolves() { # server[:port]
+    g0 timeout 5 "$nc_bin" nslookup -type=a fwtest.example "$1" 2>/dev/null | grep -q 192.0.2.1
+  }
 
   # A synthetic link-local service behind the test LAN peer.
   link_local=169.254.77.2
@@ -208,28 +228,59 @@ if [ -n "$guest_forward" ]; then
   expect open "without the VM table, a guest reaches the box on its tap" g0_reach 10.250.0.1 8083
   expect open "without the VM table, a guest reaches another guest" g0_reach 10.250.0.6 8084
 
-  # As the install script loads them by default: the lines for
-  # --block-lan left out.
-  sed '/# block-lan$/d' "$rules" > "$work/open-lan.nft"
-  nft -f "$work/open-lan.nft"
-  expect shut "a guest can't reach the box on its tap" g0_reach 10.250.0.1 8083
-  expect shut "a guest can't reach the box's other addresses" g0_reach "$box_ip" 8085
-  expect shut "a guest can't reach another guest" g0_reach 10.250.0.6 8084
-  expect shut "a guest can't reach a tailnet peer" g0_reach "$peer" 8080
-  expect shut "a guest can't reach the box's tailnet address" g0_reach "$box" 8081
-  expect shut "a guest can't use the box's MagicDNS" g0_reach 100.100.100.100 53
-  expect open "a guest reaches the box's LAN" g0_reach "$lan_ip" 8086
-  expect open "the link-local test service is listening" "$nc_bin" nc -z -w 3 "$link_local" 8086
-  check_link_local() {
-    expect shut "a guest cannot reach a link-local service" g0_reach "$link_local" 8086
-    expect shut "a guest cannot use an unconfigured link-local DNS server" g0_reach "$link_local" 53
+  # What a guest is kept from whatever the box's LAN policy is.
+  check_isolation() { # policy
+    expect shut "$1: a guest can't reach the box on its tap" g0_reach 10.250.0.1 8083
+    expect shut "$1: a guest can't reach the box's other addresses" g0_reach "$box_ip" 8085
+    expect shut "$1: a guest can't reach the box's own LAN address" g0_reach 192.168.77.1 8088
+    expect shut "$1: a guest can't reach another guest" g0_reach 10.250.0.6 8084
+    expect shut "$1: a guest can't reach a tailnet peer" g0_reach "$peer" 8080
+    expect shut "$1: a guest can't reach a subnet route over tailscale0" g0_reach "$subnet" 8080
+    expect shut "$1: a guest can't reach the box's tailnet address" g0_reach "$box" 8081
+    expect shut "$1: a guest can't use the box's MagicDNS" g0_reach 100.100.100.100 53
+    expect shut "$1: a guest can't reach a link-local service" g0_reach "$link_local" 8086
+    expect shut "$1: a guest can't use an unconfigured link-local DNS server" g0_reach "$link_local" 53
     nft add element inet foreman_guests guest_dns "{ $link_local }"
-    expect open "a guest can query its link-local resolver" g0_reach "$link_local" 53
-    expect shut "DNS permission leaves other resolver ports blocked" g0_reach "$link_local" 8086
+    expect open "$1: a guest can query its link-local resolver" g0_reach "$link_local" 53
+    expect shut "$1: DNS permission leaves the resolver's other ports blocked" g0_reach "$link_local" 8086
+    nft delete element inet foreman_guests guest_dns "{ $link_local }"
+    expect open "$1: a guest reaches the internet" guest_internet
+    expect open "$1: a guest reaches an address outside the private ranges" g0_reach "$outside" 8086
+    expect open "$1: the box reaches a guest" "$nc_bin" nc -z -w 3 10.250.0.6 8084
+    expect shut "$1: a tailnet peer can't connect into a guest" \
+      peer_ns "$nc_bin" nc -z -w 3 10.250.0.6 8084
+    expect shut "$1: a machine on the LAN can't connect into a guest" \
+      ip netns exec fwtest-lan "$nc_bin" nc -z -w 3 10.250.0.6 8084
   }
-  check_link_local
   guest_internet() { g0_reach 1.1.1.1 443 || g0_reach 8.8.8.8 443; }
-  expect open "a guest reaches the internet" guest_internet
+  listen boxlan "" 192.168.77.1 8088
+  ip netns exec fwtest-lan ip route add 10.250.0.0/16 via 192.168.77.1
+  sleep 1
+  expect open "without the VM table, a guest reaches the box's LAN address" g0_reach 192.168.77.1 8088
+  expect open "the link-local test service is listening" "$nc_bin" nc -z -w 3 "$link_local" 8086
+  expect open "the LAN machine is listening" "$nc_bin" nc -z -w 3 "$lan_ip" 8086
+  for address in $routed; do
+    expect open "the routed private peer $address is listening" "$nc_bin" nc -z -w 3 "$address" 8086
+  done
+
+  # With install.sh --allow-lan: the lines for the block left out.
+  sed '/# block-lan$/d' "$rules" > "$work/allow-lan.nft"
+
+  # As the install script loads them by default: every line.
+  nft -f "$rules"
+  check_isolation "by default"
+  expect shut "by default, a guest can't reach the box's LAN" g0_reach "$lan_ip" 8086
+  for address in $routed; do
+    expect shut "by default, a guest can't reach the routed private peer $address" g0_reach "$address" 8086
+  done
+  expect shut "by default, a guest can't use a LAN resolver it wasn't given (TCP)" g0_reach "$lan_ip" 53
+  expect shut "by default, a guest can't use a LAN resolver it wasn't given (UDP)" g0_resolves "$lan_ip"
+  nft add element inet foreman_guests guest_dns "{ $lan_ip }"
+  expect open "by default, a guest reaches the LAN resolver it was given (TCP)" g0_reach "$lan_ip" 53
+  expect open "by default, a guest reaches the LAN resolver it was given (UDP)" g0_resolves "$lan_ip"
+  expect shut "by default, that resolver's other TCP ports stay blocked" g0_reach "$lan_ip" 8086
+  expect shut "by default, that resolver's other UDP ports stay blocked" g0_resolves "$lan_ip:5354"
+  expect shut "by default, the rest of the resolver's network stays blocked" g0_reach 192.168.88.2 8086
   spoofed() {
     g0 ip addr add 10.250.0.6/32 dev eth0
     g0 "$nc_bin" nc -z -w 3 -s 10.250.0.6 1.1.1.1 443 >/dev/null 2>&1
@@ -238,63 +289,72 @@ if [ -n "$guest_forward" ]; then
     return $status
   }
   expect shut "a guest can't send from another guest's address" spoofed
-  expect open "the box reaches a guest" "$nc_bin" nc -z -w 3 10.250.0.6 8084
-  expect shut "a tailnet peer can't connect into a guest" \
-    peer_ns "$nc_bin" nc -z -w 3 10.250.0.6 8084
   # A container on the box with a published port: Docker's DNAT turns a
   # connection to the box into one forwarded to the container.
   docker run -d --name fwtest-boxsvc -p 8087:8080 "$image" nc -lk -p 8080 -e /bin/true >/dev/null
   sleep 1
   boxsvc_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' fwtest-boxsvc)
-  expect shut "a guest can't reach a port Docker publishes on the box" g0_reach "$box_ip" 8087
-  expect shut "a guest can't reach a container on the box's Docker" g0_reach "$boxsvc_ip" 8080
+  check_docker() { # policy
+    expect shut "$1: a guest can't reach a port Docker publishes on the box" g0_reach "$box_ip" 8087
+    expect shut "$1: a guest can't reach a container on the box's Docker" g0_reach "$boxsvc_ip" 8080
+  }
+  check_docker "by default"
+
+  nft -f "$work/allow-lan.nft"
+  check_isolation "with --allow-lan"
+  check_docker "with --allow-lan"
+  expect open "with --allow-lan, a guest reaches the box's LAN" g0_reach "$lan_ip" 8086
+  for address in $routed; do
+    expect open "with --allow-lan, a guest reaches the routed private peer $address" g0_reach "$address" 8086
+  done
+  expect open "with --allow-lan, a guest can use another UDP service on the LAN" g0_resolves "$lan_ip:5354"
   # Docker's networks, whatever their bridges are named, by subnet: the
   # loader puts them in a set. Newer Docker drops direct routes to its
   # containers itself, so the set is checked with the LAN's subnet, which
-  # a guest otherwise reaches.
+  # a guest reaches here.
   nft add element inet foreman_guests docker_nets "{ 192.168.77.0/24 }"
   expect shut "a guest can't reach a subnet in the box's Docker networks" g0_reach "$lan_ip" 8086
-  nft -f "$work/open-lan.nft"
+  nft -f "$work/allow-lan.nft"
   expect open "a guest reaches it again once it's out of the set" g0_reach "$lan_ip" 8086
 
-  # A connection a guest made while the table was gone (another service
-  # flushing the ruleset) is cut once it's back: only replies to the box's
-  # own connections come in from a guest.
+  # Whether loading the default rules cuts a connection guest 0 already
+  # has: it echoes a line, the rules load, and it tries another.
+  check_cut() { # description, address, port
+    rm -f "$work/connected" "$work/reloaded"
+    # The child shell expands the probe arguments and reads its own echo.
+    # shellcheck disable=SC2016
+    g0 bash -c 'exec 3<>"/dev/tcp/$2/$3" || exit 2
+      echo one >&3 && read -r -t 3 reply <&3 && [ "$reply" = one ] || exit 3
+      touch "$1/connected" || exit 4
+      while [ ! -f "$1/reloaded" ]; do [ "$SECONDS" -lt 20 ] || exit 4; sleep 0.1; done
+      echo two >&3 && read -r -t 3 reply <&3 && exit 0
+      exit 42' sh "$work" "$2" "$3" &
+    held=$!
+    i=0
+    while [ ! -f "$work/connected" ] && kill -0 "$held" 2>/dev/null && [ "$i" -lt 100 ]; do
+      i=$((i + 1))
+      sleep 0.1
+    done
+    [ -f "$work/connected" ] || { echo "guest could not establish the control connection" >&2; exit 1; }
+    nft -f "$rules"
+    touch "$work/reloaded"
+    rc=0
+    wait "$held" || rc=$?
+    if [ "$rc" -eq 42 ]; then pass "$1"; else fail "$1 (probe status $rc)"; fi
+  }
+  ip netns exec fwtest-lan "$nc_bin" nc -lk -s "$lan_ip" -p 8089 -e /bin/cat >/dev/null 2>&1 &
+  echo $! > "$work/lanecho.pid"
   "$nc_bin" nc -lk -s 10.250.0.1 -p 8089 -e /bin/cat >/dev/null 2>&1 &
   echo $! > "$work/echo.pid"
   sleep 1
+  # A box installed when the LAN was open: running the installer again
+  # ends what its guests already have open there.
+  check_cut "a guest's open connection to the LAN is cut when the default rules load" "$lan_ip" 8089
+  # A connection a guest made while the table was gone (another service
+  # flushing the ruleset) is cut once it's back: only replies to the box's
+  # own connections come in from a guest.
   nft delete table inet foreman_guests
-  # The child shell expands the probe arguments and reads its own echo.
-  # shellcheck disable=SC2016
-  g0 bash -c 'exec 3<>/dev/tcp/10.250.0.1/8089 || exit 2
-    echo one >&3 && read -r -t 3 reply <&3 && [ "$reply" = one ] || exit 3
-    touch "$1/connected" || exit 4
-    while [ ! -f "$1/reloaded" ]; do [ "$SECONDS" -lt 20 ] || exit 4; sleep 0.1; done
-    echo two >&3 && read -r -t 3 reply <&3 && exit 0
-    exit 42' sh "$work" &
-  held=$!
-  i=0
-  while [ ! -f "$work/connected" ] && kill -0 "$held" 2>/dev/null && [ "$i" -lt 100 ]; do
-    i=$((i + 1))
-    sleep 0.1
-  done
-  [ -f "$work/connected" ] || { echo "guest could not establish the control connection" >&2; exit 1; }
-  nft -f "$work/open-lan.nft"
-  touch "$work/reloaded"
-  rc=0
-  wait "$held" || rc=$?
-  check_held="a guest's connection to the box from while the table was gone is cut when it's back"
-  if [ "$rc" -eq 42 ]; then pass "$check_held"; else fail "$check_held (probe status $rc)"; fi
-
-  nft -f "$rules"
-  check_link_local
-  expect shut "with --block-lan, a guest can't reach the box's LAN" g0_reach "$lan_ip" 8086
-  expect open "with --block-lan, a guest still reaches the internet" guest_internet
-  listen landns fwtest-lan "$lan_ip" 53
-  sleep 1
-  expect shut "with --block-lan, a guest can't use a LAN resolver it wasn't given" g0_reach "$lan_ip" 53
-  nft add element inet foreman_guests guest_dns "{ $lan_ip }"
-  expect open "with --block-lan, a guest reaches the resolver it was given" g0_reach "$lan_ip" 53
+  check_cut "a guest's connection to the box from while the table was gone is cut when it's back" 10.250.0.1 8089
 fi
 
 [ "$failures" -eq 0 ] || { echo "$failures check(s) failed" >&2; exit 1; }

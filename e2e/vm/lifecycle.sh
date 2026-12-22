@@ -92,10 +92,21 @@ lv_click "/environments/$first" action '{"do":"stop"}' >/dev/null || fail "could
 wait_for_env hello-1 stopped 180
 systemctl is-active --quiet "$unit" && fail "the VM is still running after stop"
 echo "ok: stopped, VM off"
+# Started on the default LAN policy: nothing it does from here needs the
+# fixture repo's host again until the LAN is opened below.
+install_again --block-lan
+lan_blocked || fail "--block-lan didn't block the LAN"
 lv_click "/environments/$first" action '{"do":"start"}' >/dev/null || fail "couldn't start hello-1"
 wait_for_env hello-1 running 300
 systemctl is-active --quiet "$unit" || fail "the VM didn't boot again"
 cp_eval 'E2E.log("hello-1", "start")' > "$work/start.log"
+# Rejected, not dropped, so it fails at once.
+probe lan 1 start
+probe internet 0 start
+probe gateway 124 start
+echo "ok: with the default LAN policy an environment starts and reaches the internet, but not the LAN"
+install_again --allow-lan
+lan_blocked && fail "--allow-lan didn't open the LAN again"
 want=$(printf %s vm-secret-1 | sha256sum | cut -c1-16)
 probe secret "$want" start
 echo "ok: the secret reached the environment after a boot"
@@ -155,8 +166,9 @@ echo "ok: resumed on the same boot, its VMM thread under Landlock, clock within 
 
 say "restarting the agent leaves the VMs running"
 before=$(systemctl show -p MainPID --value "$unit")
+joined=$(joins)
 sudo systemctl restart foreman-agent
-wait_for "the agent rejoined" 60 sh -c "docker logs $cp_name 2>&1 | grep -c 'agent vmbox joined' | grep -q '^[2-9]'"
+wait_for "the agent rejoined" 60 joined_more "$joined"
 [ "$(systemctl show -p MainPID --value "$unit")" = "$before" ] || fail "the VM restarted with the agent"
 sleep 20
 [ "$(env_observed hello-1)" = running ] || fail "hello-1 isn't running after the agent restart"

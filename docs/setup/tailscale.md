@@ -148,10 +148,16 @@ masquerades what they send out through the box, and:
 - a VM sends only from its own address, and only IPv4
 - nothing outside the box starts a connection into a VM
 
-VMs reach the box's private LAN by default. Link-local traffic is blocked
-except for DNS to configured resolvers. Install with `--block-lan` to
-apply that restriction to RFC 1918 addresses as well. The other table (`inet foreman`) also rejects
-anything arriving on an `fm-` interface bound for the tailnet, the box's
+VMs don't reach private networks (RFC 1918 addresses, on the box's LAN
+or routed beyond it) or link-local addresses, except for DNS to
+configured resolvers. Installing with `--allow-lan` opens the private
+networks ([personal.md](personal.md#letting-environments-reach-the-lan)).
+With them blocked, an environment's Tailscale can't connect straight to a
+laptop's LAN address, so a laptop on the same LAN as the box may reach
+its environments through a Tailscale relay, which is slower. `tailscale
+ping <environment>` on the laptop says which way it goes.
+
+The other table (`inet foreman`) also rejects anything arriving on an `fm-` interface bound for the tailnet, the box's
 own tailnet addresses or `tailscale0` (subnet routes the box accepts).
 Environments reach the tailnet through their own node, as before.
 
