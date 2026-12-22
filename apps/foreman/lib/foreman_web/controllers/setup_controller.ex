@@ -6,7 +6,7 @@ defmodule ForemanWeb.SetupController do
   """
   use ForemanWeb, :controller
 
-  alias Foreman.{GitHub, Setup}
+  alias Foreman.{GitHub, Scope, Setup}
 
   plug :require_setup when action in [:show, :verify, :github, :created]
 
@@ -83,17 +83,48 @@ defmodule ForemanWeb.SetupController do
 
   def created(conn, _params), do: redirect(conn, to: ~p"/setup")
 
-  # GitHub sends people here after installing the app.
+  # GitHub sends people here after installing the app. The URL is public,
+  # so only someone who could sync anyway starts one: an admin, or whoever
+  # is setting Foreman up. A visitor comes back here once they've signed in.
   def installed(conn, _params) do
+    scope = conn.assigns.current_scope
+
+    cond do
+      Scope.admin?(scope) ->
+        queue_sync()
+
+        conn
+        |> put_flash(:info, "Installed. Foreman is syncing your repos.")
+        |> redirect(to: ~p"/")
+
+      scope.user ->
+        conn
+        |> put_flash(:info, "Installed. Foreman checks for new repos every 15 minutes.")
+        |> redirect(to: ~p"/")
+
+      get_session(conn, :setup_ok) == true ->
+        queue_sync()
+
+        conn
+        |> put_flash(:info, "Installed. Foreman is syncing your repos; sign in to continue.")
+        |> redirect(to: ~p"/sign-in")
+
+      true ->
+        conn
+        |> put_session(:return_to, ~p"/setup/github/installed")
+        |> put_flash(:info, "Sign in to continue.")
+        |> redirect(to: ~p"/sign-in")
+    end
+  end
+
+  # Unlike the worker's own rule, a scan that's running or just finished
+  # doesn't count: it may have missed what was just installed.
+  defp queue_sync do
     Oban.insert(
       Foreman.Jobs.SyncRepos.new(%{},
         unique: [period: 300, states: [:available, :scheduled, :retryable]]
       )
     )
-
-    conn
-    |> put_flash(:info, "Installed. Foreman is syncing your repos; sign in to continue.")
-    |> redirect(to: ~p"/sign-in")
   end
 
   defp require_setup(conn, _opts) do
