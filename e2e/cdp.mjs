@@ -63,12 +63,18 @@ export async function launch({ binary, profile, port = 9333, width = 1440, heigh
   await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false })
 
   const consoleErrors = []
+  // Phoenix's live reload, which only a dev server has, opens a socket of
+  // its own on every page. Going to the next page before it's connected
+  // logs an error. LiveView's own socket still counts.
+  const liveReload = /^WebSocket connection to '[^']*\/phoenix\/live_reload\/socket\/websocket[^']*' failed/
   listeners.push(msg => {
     if (msg.method === "Runtime.exceptionThrown") consoleErrors.push(msg.params.exceptionDetails.text)
     if (msg.method === "Runtime.consoleAPICalled" && msg.params.type === "error") {
       consoleErrors.push(msg.params.args.map(a => a.value ?? a.description).join(" "))
     }
-    if (msg.method === "Log.entryAdded" && msg.params.entry.level === "error") consoleErrors.push(msg.params.entry.text)
+    if (msg.method === "Log.entryAdded" && msg.params.entry.level === "error" && !liveReload.test(msg.params.entry.text)) {
+      consoleErrors.push(msg.params.entry.text)
+    }
   })
   await send("Log.enable")
 
