@@ -250,8 +250,9 @@ settings. It also installs:
   VM its network tap, address and systemd unit
   ([architecture.md](../architecture.md#environment-vms));
 - the box's firewall, `foreman-firewall.service`, which keeps
-  environments off the box itself, off each other and off the tailnet
-  as the box (see [tailscale.md](tailscale.md#boxes-on-the-tailnet));
+  environments off the box itself, off each other, off the tailnet as
+  the box (see [tailscale.md](tailscale.md#boxes-on-the-tailnet)) and
+  off your LAN ([below](#letting-environments-reach-the-lan));
 - `/etc/sysctl.d/90-foreman.conf`, which turns on IPv4 forwarding from
   boot, since the box routes its VMs' traffic. If forwarding wasn't on
   already (Docker turns it on), the kernel turns LRO off on the
@@ -267,7 +268,8 @@ since the firewall would cut environments off from the internet there.
 | Option | |
 |---|---|
 | `--token fj_...` | the join token, for a box that isn't enrolled yet |
-| `--block-lan` | blocks guest access to RFC 1918 networks. Both settings block IPv4 link-local services, including cloud metadata, with a DNS exception for configured resolvers. The box page shows the reported LAN policy. |
+| `--allow-lan` | lets every environment on the box reach the private networks the box can, which are blocked otherwise ([below](#letting-environments-reach-the-lan)) |
+| `--block-lan` | goes back to blocking them, on a box installed with `--allow-lan` |
 | `--vm-subnet A.B` | gives VMs their addresses from `A.B.0.0/16` instead of `10.250.0.0/16`, for a LAN that already uses it. It has to be a private range. |
 | `--default-bridge-reaches-tailnet` | on a box with Docker, leaves Docker's default bridge out of the firewall ([tailscale.md](tailscale.md#boxes-on-the-tailnet)) |
 | `--reenroll` | enrolls the box again with a new `--token` under the name on that token. A revoked name stays reserved; create the replacement token for a new box name. The old identity is moved aside |
@@ -279,9 +281,40 @@ identity, pending rollback and local
 settings in `/etc/foreman-agent/agent.env`. Installer-managed values, including
 the control plane URL and enrollment token, live in `install.env` and take
 precedence. An enrolled box needs no token. The installer remembers
-`--block-lan` and `--vm-subnet`. Pass `--default-bridge-reaches-tailnet`
+`--allow-lan` and `--vm-subnet`. Pass `--default-bridge-reaches-tailnet`
 again if you use it. A box migrating from shared Docker installs the fleet VM
 release so it can reconnect. Change the desired agent version in Foreman.
+
+### Letting environments reach the LAN
+
+Environments reach the internet, but not private networks: the firewall
+rejects `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16`, whether the
+address is on the box's LAN or routed beyond it. Code in an environment
+can be taken over (a bad dependency, a coding agent following injected
+instructions), and this keeps it from scanning your network. DNS still
+works when the box's resolver is on the LAN: environments reach the
+resolvers they were given, on port 53 only.
+
+If your environments need something there, such as a git server, a
+package registry or a database, install with `--allow-lan`:
+
+```sh
+curl -fsSL https://desktop.tail1234.ts.net/agent/install.sh | sudo sh -s -- --allow-lan
+```
+
+- It opens every private network the box can reach, to every environment
+  on the box. When only some repos need it, use a separate box for them,
+  or put the service on the tailnet and let `tag:foreman-env` reach it
+  ([tailscale.md](tailscale.md)).
+- The box, other environments, the tailnet as the box, and link-local
+  addresses (cloud metadata) stay blocked.
+- Later runs of the script remember it. `--block-lan` turns it off, and
+  ends connections environments have open to the LAN.
+- The box's page shows the policy as "Guest LAN policy".
+
+An environment keeps the resolvers its VM started with. If the box's DNS
+servers change, or the environment moves with its memory from a box that
+uses other ones, stop and start it if names stop resolving.
 
 ### Disks for environments
 

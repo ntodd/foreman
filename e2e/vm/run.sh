@@ -363,8 +363,28 @@ printf '[Service]\nExecStart=\nExecStart=/var/lib/foreman-e2e/fake-reboot\n' |
 # A machine an earlier run enrolled with another control plane enrolls again.
 reenroll=""
 if sudo test -s /var/lib/foreman-agent/identity.json; then reenroll=--reenroll; fi
-curl -fsSL "$url/agent/install.sh" | sudo sh -s -- $reenroll --token "$token" | tee "$work/install.log"
+install_agent() { # installer arguments...
+  curl -fsSL "$url/agent/install.sh" | sudo sh -s -- "$@" | tee "$work/install.log"
+}
+# How many times the box has joined. Waits count the joins before a step
+# and look for more, so an earlier one can't satisfy them.
+joins() { docker logs "$cp_name" 2>&1 | grep -c 'agent vmbox joined' || true; }
+joined_more() { [ "$(joins)" -gt "$1" ]; }
+install_again() { # installer arguments, on a box that's joined
+  joined=$(joins)
+  install_agent "$@"
+  wait_for "the agent rejoined after the install script" 90 joined_more "$joined"
+}
+lan_blocked() { sudo nft list chain inet foreman_guests lan | grep reject | grep -q 192.168.0.0/16; }
+# shellcheck disable=SC2086 # --reenroll, or nothing
+install_agent $reenroll --token "$token"
 grep -q "foreman: enrolled" "$work/install.log" || fail "install.sh didn't enroll"
+lan_blocked || fail "a new box doesn't block its LAN"
+wait_for "the agent joined" 60 joined_more 0
+# The fixture repo's host is on the LAN, so the environments need it.
+install_again --allow-lan
+lan_blocked && fail "--allow-lan didn't open the LAN"
+echo "ok: a new box blocks its LAN until it's given --allow-lan"
 id -nG foreman | grep -qw docker && fail "the agent is in the docker group"
 echo "ok: enrolled, not in the docker group"
 [ "$(sudo stat -c '%U %a' /etc/foreman-agent/vmctl)" = "root 755" ] || fail "the VM helper isn't root's"

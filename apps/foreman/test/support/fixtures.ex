@@ -81,6 +81,7 @@ defmodule Foreman.Fixtures do
         memory_threshold: Map.get(attrs, :memory_threshold, 0.9),
         firewall: Map.get(attrs, :firewall),
         firewall_default_bridge: Map.get(attrs, :firewall_default_bridge),
+        firewall_block_lan: Map.get(attrs, :firewall_block_lan),
         reboot_required: Map.get(attrs, :reboot_required),
         reboot_packages: Map.get(attrs, :reboot_packages, []),
         livepatch: Map.get(attrs, :livepatch),

@@ -82,8 +82,10 @@ nested (slower). With the Tailscale OAuth client set up, each Flatcar
 box joins the tailnet as `tag:foreman-box`. Macs can't be boxes until
 [#180](https://github.com/ntodd/foreman/issues/180) ([mac.md](mac.md)).
 
-On a cloud instance, install with `--block-lan` if environments
-shouldn't reach the instance's private network. Both LAN modes block access to
-link-local metadata. On existing boxes, rerun the install script after updating
-the agent to load the new rules ([box setup](personal.md#5-add-the-desktop-as-a-box)). The instance
+Environments can't reach a box's private network, a cloud instance's VPC
+included, unless the box is installed with `--allow-lan`
+([personal.md](personal.md#letting-environments-reach-the-lan)). Link-local
+metadata is blocked either way. Boxes installed with 0.9.5 or earlier need the
+install script run on them again to get the block
+([upgrading.md](upgrading.md#blocking-the-lan-on-existing-boxes)). A cloud instance
 needs KVM: bare metal, or an instance type with nested virtualization.

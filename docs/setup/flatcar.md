@@ -199,6 +199,10 @@ Things to know:
   [security.md](../security.md)). If the Proxmox host does the VM's NAT,
   that address is the host, which is the point. Anything environments
   need should live somewhere other than the gateway's own address.
+- **The LAN.** Environments can't reach private networks, as on any box.
+  The first boot installs with the defaults, so to open them, run the
+  install script on the box afterwards with `--allow-lan`
+  ([personal.md](personal.md#letting-environments-reach-the-lan)).
 - **No login.** The config from Add a box has no password and no SSH
   key, so nobody can log in to the box, the console included. For a
   shell as `core`, ask the control plane for the config with your public

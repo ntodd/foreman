@@ -50,7 +50,7 @@ Every requirement has an id (`NET-3`, `STO-1`) so design discussions can point a
 | DEC-6 | Shared Docker is removed outright, with no fallback mode. | Decided |
 | DEC-7 | Mac boxes are dropped in the release that removes shared Docker and return with [#180](https://github.com/ntodd/foreman/issues/180): the agent on macOS, environment VMs on Apple's hypervisor. | Decided |
 | DEC-8 | Docker-in-docker and privileged containers are turned back on once the VM boundary is verified. | Decided |
-| DEC-9 | LAN access from guests: allowed by default, with a per-box option to block it. | Open (recommended) |
+| DEC-9 | LAN access from guests: blocked by default, with a per-box option to allow it. | Decided (2026-12-22; it was allowed by default before) |
 | DEC-10 | Environment disks live on a reflink-capable volume (XFS). Full copies on ext4 are a slower fallback. | Open (recommended) |
 | DEC-11 | VM environments ship for amd64 only until arm64 has been tested on real hardware. | Open (recommended) |
 
@@ -60,7 +60,7 @@ Settled on 2026-11-16 for the first implementation, so the build has an answer t
 
 | Id | Decision |
 |---|---|
-| DEC-9, NET-14 | Guests reach the box's LAN by default. `install.sh --block-lan` adds the block, with an exception for DNS to the resolvers guests are given. |
+| DEC-9, NET-14 | Guests don't reach the box's LAN, with an exception for DNS to the resolvers they're given. `install.sh --allow-lan` opens it. Changed on 2026-12-22: the first implementation left the LAN open unless a box was installed with `--block-lan`, so an environment someone took over could scan the private networks around its box. |
 | DEC-10, STO-4 | The installer doesn't make volumes: partitioning someone's disks from a script is too easy to get wrong. It checks whether `/srv/foreman` can reflink, says so, and the agent reports it; the box page shows "full copies" when it can't. The setup docs explain how to put `/srv/foreman` on XFS. |
 | DEC-11, BOX-4 | amd64 only. An arm64 agent reports that it can't run environment VMs, and the box page says so. |
 | SUS-7 | Stop powers the VM off. Suspend is its own action. |
@@ -214,7 +214,7 @@ The prototype table is in [Appendix A](#appendix-a-firewall-prototype). It loads
 - **NET-11 (Validated):** drop new connections forwarded into a tap. The box can still reach its guests, and reached a port a guest's container had published.
 - **NET-12 (Validated):** a box that also runs Docker has a forward policy of drop, so tap traffic needs accept rules in `DOCKER-USER`. This applies to a personal deployment (control plane in Docker on the same machine) and to every Flatcar box.
 - **NET-13 (Proposed):** the agent's firewall report covers the new table, so the control plane flags a box without it as it does today.
-- **NET-14 (Open, recommended):** guests may reach the box's LAN by default, as environments can today, with a per-box option to block RFC 1918 and link-local destinations (DEC-9). The block rule worked. Blocking probably pushes a guest's Tailscale onto relays for peers on the same LAN, which was not tested.
+- **NET-14 (Superseded, see DEC-9):** guests may reach the box's LAN by default, as environments can today, with a per-box option to block RFC 1918 and link-local destinations. The block rule worked. Blocking probably pushes a guest's Tailscale onto relays for peers on the same LAN, which was not tested.
 - **NET-15 (Proposed):** review the gateway table a Flatcar VM box installs today (it keeps environments off the QEMU gateway, which reaches the host's loopback) so that it matches taps.
 
 ### Tailscale
@@ -559,7 +559,7 @@ Decisions for Nate:
 
 | Id | Question | Recommendation |
 |---|---|---|
-| DEC-9, NET-14 | Can guests reach the box's LAN? | Yes by default, with a per-box block |
+| DEC-9, NET-14 | Can guests reach the box's LAN? | Settled: no by default, with a per-box option to allow it |
 | DEC-10, STO-4 | Does the installer require XFS? | Require or create it, with full copy on ext4 as a fallback |
 | DEC-11, BOX-4 | arm64 Linux boxes | amd64 only until tested |
 | SUS-7 | Does Stop suspend or power off? | Power off at first; suspend for idle auto-stop later |

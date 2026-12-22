@@ -193,8 +193,14 @@ defmodule ForemanWeb.ForemanComponents do
         end}
       </p>
       <p :if={@problem != :default_bridge} class="mt-2 text-xs">
-        Run the install command on the box again. An enrolled box needs no token, and this one keeps its policy and default bridge setting: <span class="font-mono break-all">{@command}</span>. If the firewall is installed,
+        Run the install command on the box again. An enrolled box needs no token, and this command keeps its default bridge setting: <span class="font-mono break-all">{@command}</span>. If the firewall is installed,
         <span class="font-mono">systemctl status foreman-firewall</span> on the box says what's wrong.
+      </p>
+      <p
+        :if={@problem != :default_bridge and @box.firewall_block_lan == false}
+        class="mt-2 text-xs"
+      >
+        Environments on this box can reach its private network. Running the command blocks that, unless the box was installed with <span class="font-mono">--allow-lan</span>. If they need something there, add that option: <span class="font-mono">sudo sh -s -- --allow-lan</span>.
       </p>
     </.callout>
     """

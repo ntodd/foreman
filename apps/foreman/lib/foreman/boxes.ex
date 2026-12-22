@@ -509,7 +509,9 @@ defmodule Foreman.Boxes do
   @doc """
   The install command that sets the box up again (its firewall, the VM
   helper) without changing it: running the script without the box's
-  `--default-bridge-reaches-tailnet` would reset that.
+  `--default-bridge-reaches-tailnet` would reset that. The script
+  remembers `--allow-lan` itself. A box that never passed it, and could
+  reach its LAN because that was the default, has it blocked.
   """
   def reinstall_command(%Box{} = box) do
     bridge =

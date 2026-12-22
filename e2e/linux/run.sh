@@ -1,9 +1,10 @@
 #!/bin/sh
 # End-to-end run on Linux: the control plane release image, and a box
 # (a privileged container booting systemd) running the agent release.
-# Covers enrollment, the box saying it can't run environment VMs without
-# KVM (CI's Crew VMs have none; e2e/vm/run.sh runs environments for real),
-# a reboot of the box, self-update, re-enrollment and a rollback.
+# Covers enrollment, the LAN policy a box gets and keeps, the box saying
+# it can't run environment VMs without KVM (CI's Crew VMs have none;
+# e2e/vm/run.sh runs environments for real), a reboot of the box,
+# self-update, re-enrollment and a rollback.
 #
 #   e2e/linux/run.sh            build images, run, leave the stack up
 #   e2e/linux/run.sh --down     tear the stack down (and its volumes)
@@ -171,6 +172,10 @@ box grep -qx 'FOREMAN_JOIN_TOKEN=' /etc/foreman-agent/install.env || fail "the s
 [ "$(box stat -c '%a %U' /run/foreman /run/foreman/envs)" = "$(printf '711 foreman\n700 foreman')" ] ||
   fail "tmpfiles didn't create /run/foreman"
 echo "ok: enrolled, the unit enabled, the token removed, /run/foreman created"
+# What systemd loaded, not what the script wrote.
+lan_blocked() { box nft list chain inet foreman_guests lan | grep reject | grep -q '10.0.0.0/8.*172.16.0.0/12.*192.168.0.0/16'; }
+lan_blocked || fail "a new box doesn't block its LAN"
+echo "ok: a new box blocks its LAN"
 identity=$(box sha256sum /var/lib/foreman-agent/identity.json)
 
 say "the join token is spent"
@@ -186,8 +191,17 @@ box sh -c 'set -- /opt/foreman-agent/current/lib/foreman_agent-*/priv/vm/vmctl; 
 local_settings=$(box sha256sum /etc/foreman-agent/agent.env)
 cp_eval 'E2E.desire_version("0.1.0")'
 publish 0.1.1
+# As a box installed when the LAN was open unless --block-lan was passed:
+# its settings, and the rules it has loaded.
+box sh -c 'printf "BLOCK_LAN=0\nVM_SUBNET=10.250\n" > /etc/foreman-agent/install.conf
+  sed -i "/192.168.0.0\/16/d" /etc/foreman-agent/firewall.nft
+  sh /etc/foreman-agent/firewall-load'
+lan_blocked && fail "the old rules still block the LAN"
 n=$(joins box1)
 install_agent | tee "$work/install.log"
+lan_blocked || fail "the re-run left the LAN open"
+grep -q "run this again with --allow-lan" "$work/install.log" || fail "the re-run didn't say it blocked the LAN"
+echo "ok: a re-run blocks the LAN on a box that had it open by default"
 grep -q "keeps its enrollment" "$work/install.log" || fail "the re-run didn't keep the enrollment"
 wait_for "agent rejoined" 60 joined_more box1 "$n"
 [ "$(box sha256sum /var/lib/foreman-agent/identity.json)" = "$identity" ] || fail "the re-run changed the identity"
@@ -222,7 +236,8 @@ echo "ok: rejoined after a reboot"
 say "a shared-Docker install without a VM helper can recover to the fleet agent"
 n=$(joins box1 0.1.0)
 box rm /etc/foreman-agent/vmctl
-install_agent | tee "$work/migrate.log"
+install_agent --allow-lan | tee "$work/migrate.log"
+lan_blocked && fail "--allow-lan didn't open the LAN"
 grep -q "migrating the box" "$work/migrate.log" || fail "legacy migration was skipped"
 grep -qx "foreman: installing agent 0.1.1" "$work/migrate.log" || fail "migration did not fetch the fleet release"
 box test -x /etc/foreman-agent/vmctl || fail "legacy migration did not install the VM helper"
@@ -260,6 +275,8 @@ token=$(seed box2)
 [ -n "$token" ] || fail "no join token"
 install_agent --reenroll --token "$token" | tee "$work/install.log"
 grep -q "foreman: enrolled" "$work/install.log" || fail "install.sh --reenroll didn't enroll"
+lan_blocked && fail "the re-run forgot --allow-lan"
+echo "ok: a re-run keeps --allow-lan"
 wait_for "agent joined as box2" 60 joined_more box2 0 0.1.1
 [ "$(box sha256sum /var/lib/foreman-agent/identity.json)" != "$identity" ] || fail "--reenroll kept the old identity"
 box sh -c 'ls /var/lib/foreman-agent/identity.json.replaced-*' >/dev/null || fail "the old identity wasn't kept aside"

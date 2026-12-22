@@ -396,8 +396,8 @@ cmd_start() { # env_id cpus memory_mb guest_sha256 agent_version [slot]
   [ "${FOREMAN_VM_THP:-1}" = 0 ] && memory_arg="$memory_arg,thp=off"
   zram=""
   [ "${FOREMAN_VM_ZRAM:-0}" = 1 ] && zram=" fm.zram=1"
-  # What the guests' firewall lets through under --block-lan: kept for its
-  # loader, and added now for a VM that starts before the next load.
+  # What the guests' firewall lets through on the networks it blocks: kept
+  # for its loader, and added now for a VM that starts before the next load.
   printf '%s\n' "$dns" > "$STATE/guest-dns"
   nft add element inet foreman_guests guest_dns "{ $dns }" >/dev/null 2>&1 || true
   # Landlock: the VM's own files, and the tap (Cloud Hypervisor opens
