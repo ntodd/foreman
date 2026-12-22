@@ -33,18 +33,19 @@ later) installs a hook.
    rebuild that installs the feature also finds its hook.
 3. On the environment's page, the **Connect** panel shows **Orca** with
    **Pair a desktop** and **Pair a phone**.
-4. Pick one and confirm. To make an offer, Orca restarts in pairing
-   mode, which stops the agents running in it. Clients that are already
-   paired reconnect on their own.
-5. Within a minute or so the dialog shows the pairing code with a copy
-   button.
+4. Pick one. Within a few seconds the dialog shows the pairing code with
+   a copy button. The code comes from the running Orca, so its agents
+   and the clients that are already paired carry on.
    - **Desktop:** in Orca, add a remote environment and paste the code.
      From a terminal, `orca environment add --name <name> --pairing-code '<code>'`
      does the same.
    - **Phone:** scan the QR code with the Orca app.
-6. Close the dialog. Once a client has used the code, Orca restarts
-   supervised (it restarts itself if it crashes), which the feature does
-   for you.
+5. Close the dialog.
+
+Before 1.5.0, the feature had to restart Orca to make an offer, and again
+once a client had used it. Each restart stops the agents running in it,
+so the page asks you to confirm first. Rebuild the environment to get the
+newer feature.
 
 The code works like a password for the environment's Orca runtime. It
 appears only in the dialog of the person who asked for it. It isn't
@@ -86,13 +87,14 @@ Run whenever the environment comes up, with a 30-second limit. It
 lists what the hook offers:
 
 ```json
-{"label":"Orca","actions":[{"id":"desktop","label":"Pair a desktop","confirm":"Orca restarts to make a pairing offer, which stops its running agents."}]}
+{"label":"My tool","actions":[{"id":"desktop","label":"Pair a desktop"},{"id":"reset","label":"Pair again from scratch","confirm":"This unpairs every client that's paired now."}]}
 ```
 
 - `label`: what the page shows for the hook, up to 60 characters
 - `actions`: one to four, each with an `id` (same rules as the hook's
   name), a `label` (up to 60 characters) and an optional `confirm`
-  (up to 300), which the page asks before running it
+  (up to 300), which the page asks before running it. Without one, the
+  action runs as soon as it's clicked
 
 A hook whose `describe` fails or prints something that doesn't fit is
 left off the page, and the up's log says why. An environment shows at
