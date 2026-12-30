@@ -18,18 +18,41 @@ defmodule ForemanAgent.Runner.Tree do
 
   @poll 100
 
+  # How often, and how many times, to look for the pid of a program that's
+  # still being started.
+  @start_poll 5
+  @start_tries 200
+
   @doc """
   OS pids of the external programs (ports) `pid` owns, and of those owned
   by tasks it started: commands an operation runs side by side are each
   run from a task of their own.
+
+  A program still being started has no pid yet, so this waits for it.
   """
-  @spec os_pids(pid()) :: [non_neg_integer()]
+  @spec os_pids(pid()) :: [pos_integer()]
   def os_pids(pid) do
     for port <- Port.list(),
         {:connected, owner} <- [Port.info(port, :connected)],
         owner == pid or started_by?(owner, pid),
-        {:os_pid, os_pid} <- [Port.info(port, :os_pid)],
+        os_pid <- os_pid(port, @start_tries),
         do: os_pid
+  end
+
+  # Erlang says 0 until the program has been forked. One that never gets a
+  # pid is left out: its port closes when its owner is killed.
+  defp os_pid(port, tries) do
+    case Port.info(port, :os_pid) do
+      {:os_pid, 0} when tries > 0 ->
+        Process.sleep(@start_poll)
+        os_pid(port, tries - 1)
+
+      {:os_pid, os_pid} when is_integer(os_pid) and os_pid > 0 ->
+        [os_pid]
+
+      _ ->
+        []
+    end
   end
 
   @doc """
@@ -134,9 +157,11 @@ defmodule ForemanAgent.Runner.Tree do
 
   @doc false
   # Every descendant of `roots` in `table` (pid => ppid), roots excluded.
+  # 0 is no program's pid, but it's init's parent: walking from it would
+  # find every process on the box.
   def descendants(roots, table) do
     children = Enum.group_by(table, fn {_pid, ppid} -> ppid end, fn {pid, _} -> pid end)
-    walk(roots, children, [])
+    walk(Enum.filter(roots, &(&1 > 0)), children, [])
   end
 
   defp walk([], _children, acc), do: acc
