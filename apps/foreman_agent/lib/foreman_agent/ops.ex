@@ -272,11 +272,11 @@ defmodule ForemanAgent.Ops do
     # the operation started.
     frozen = if suspended?, do: Tree.freeze(pid, [self()]), else: []
 
-    roots =
-      if suspended?, do: Enum.uniq(Enum.flat_map([pid | frozen], &Tree.os_pids/1)), else: []
-
     {reaper, _ref} =
       spawn_monitor(fn ->
+        roots =
+          if suspended?, do: Enum.uniq(Enum.flat_map([pid | frozen], &Tree.os_pids/1)), else: []
+
         Tree.terminate(roots, @cancel_grace)
         Process.exit(pid, :kill)
       end)

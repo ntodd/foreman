@@ -30,6 +30,36 @@ defmodule ForemanAgent.Runner.TreeTest do
     assert Tree.os_pids(self()) == []
   end
 
+  # A port another process is still opening has OS pid 0 until its program
+  # has been forked. Nothing may be stopped by that pid: every process on
+  # the box descends from 0.
+  test "os_pids/1 never gives the pid of a program that's still being started" do
+    operation =
+      spawn_link(fn ->
+        true_path = System.find_executable("true")
+
+        for _ <- Stream.cycle([:ok]) do
+          port = Port.open({:spawn_executable, true_path}, [:exit_status])
+          receive do: ({^port, {:exit_status, _}} -> :ok)
+        end
+      end)
+
+    seen = Enum.flat_map(1..2_000, fn _ -> Tree.os_pids(operation) end)
+    Process.unlink(operation)
+    Process.exit(operation, :kill)
+
+    assert seen != []
+    assert Enum.filter(seen, &(&1 <= 0)) == []
+  end
+
+  test "descendants/2 finds a root's whole tree, and nothing from pid 0" do
+    table = %{1 => 0, 2 => 0, 10 => 1, 11 => 10, 12 => 11, 20 => 1}
+
+    assert Enum.sort(Tree.descendants([10], table)) == [11, 12]
+    assert Tree.descendants([0], table) == []
+    assert Enum.sort(Tree.descendants([0, 10], table)) == [11, 12]
+  end
+
   # A task that hasn't started its command yet when the operation is
   # cancelled would start it after the snapshot of what to stop. It's
   # found by its link to the operation, which it has from the moment it
